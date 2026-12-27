@@ -115,12 +115,28 @@ io.on('connection', (socket) => {
       const input = object(payload);
       const result = roomManager.joinRoom(socket, {
         ...profile(input),
-        roomCode: text(input.roomCode, 'Room code', 9)
+        roomCode: text(input.roomCode, 'Room code', 9),
+        asSpectator: input.asSpectator === true
       });
       if (result.success && result.room) {
-        const player = result.room.players.find((p) => p.id === socket.id)!;
-        socket.emit('room:joined', { player, roomState: result.room, reconnectToken: result.reconnectToken });
-        respond(callback, { success: true, reconnectToken: result.reconnectToken });
+        if (result.isSpectator && result.spectator) {
+          socket.emit('room:joined', {
+            player: null,
+            spectator: result.spectator,
+            isSpectator: true,
+            roomState: result.room
+          });
+          respond(callback, { success: true, isSpectator: true });
+        } else {
+          const player = result.room.players.find((p) => p.id === socket.id)!;
+          socket.emit('room:joined', {
+            player,
+            isSpectator: false,
+            roomState: result.room,
+            reconnectToken: result.reconnectToken
+          });
+          respond(callback, { success: true, isSpectator: false, reconnectToken: result.reconnectToken });
+        }
       } else {
         respond(callback, { success: false, error: result.error || 'Failed to join room' });
       }
@@ -173,6 +189,32 @@ io.on('connection', (socket) => {
     roomManager.startGame(socket);
   });
 
+  socket.on('room:kick_player', (payload) => {
+    try {
+      const targetPlayerId = text(object(payload).targetPlayerId, 'Player ID', 100);
+      roomManager.kickPlayer(socket, targetPlayerId);
+    } catch (err) {
+      socket.emit('room:error', { message: errorMessage(err) });
+    }
+  });
+
+  socket.on('room:transfer_host', (payload) => {
+    try {
+      const targetPlayerId = text(object(payload).targetPlayerId, 'Player ID', 100);
+      roomManager.transferHost(socket, targetPlayerId);
+    } catch (err) {
+      socket.emit('room:error', { message: errorMessage(err) });
+    }
+  });
+
+  socket.on('room:join_as_player', () => {
+    roomManager.joinAsPlayer(socket);
+  });
+
+  socket.on('room:become_spectator', () => {
+    roomManager.becomeSpectator(socket);
+  });
+
   socket.on('room:import_game', (payload, callback) => {
     try {
       const result = roomManager.importGame(socket, importedGame(object(payload).gameData));
@@ -194,6 +236,15 @@ io.on('connection', (socket) => {
         .catch((err) => socket.emit('room:error', { message: errorMessage(err) }));
     } catch (err) {
       socket.emit('room:error', { message: errorMessage(err) });
+    }
+  });
+
+  socket.on('game:react', (payload) => {
+    try {
+      const emoji = text(object(payload).emoji, 'Reaction', 16);
+      roomManager.sendReaction(socket, emoji);
+    } catch {
+      // Ignore invalid reaction payloads
     }
   });
 

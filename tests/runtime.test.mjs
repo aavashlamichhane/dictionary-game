@@ -302,8 +302,13 @@ test('overlapping submissions only consume one turn; connected identities cannot
   const [room] = await started;
   assert.equal(room.status, 'playing');
 
-  // Connected identity cannot be hijacked
-  assert.equal((await ack(attacker, 'room:join', { ...profile('Alice'), roomCode })).success, false);
+  // Connected identity cannot be hijacked: late joiner becomes a spectator, Alice's seat is untouched
+  const attackerJoin = await ack(attacker, 'room:join', { ...profile('Alice'), roomCode });
+  assert.equal(attackerJoin.success, true);
+  assert.equal(attackerJoin.isSpectator, true);
+  // Spectator cannot submit words on Alice's turn
+  attacker.emit('game:submit_word', { word: 'apple' });
+  await delay(80);
 
   // Overlapping submissions only consume one turn
   host.emit('game:submit_word', { word: 'apple' });
@@ -640,4 +645,80 @@ test('end-match room settings enforce per-user 1/game limit, unanimous mode, all
     guest.disconnect();
     await delay(100);
   }
+});
+
+test('quick reactions (with rate limit), spectators, host transfer, and host kick work end-to-end', async () => {
+  const host = await connect();
+  const bob = await connect();
+  const charlie = await connect();
+  const viewer = await connect();
+
+  const joined = once(host, 'room:joined');
+  const { roomCode } = await ack(host, 'room:create', {
+    ...profile('Alice'),
+    settings: { turnTimeLimit: 0, matchTimeLimit: 0, gameMode: 'casual', hostCanForceEnd: true }
+  });
+  await joined;
+
+  await ack(bob, 'room:join', { ...profile('Bob'), roomCode });
+  await ack(charlie, 'room:join', { ...profile('Charlie'), roomCode });
+  bob.emit('room:toggle_ready');
+  charlie.emit('room:toggle_ready');
+  await delay(50);
+
+  let latest = null;
+  host.on('room:updated', (s) => (latest = s));
+  host.emit('room:start_game');
+  await delay(100);
+
+  // Mid-match join puts viewer in spectator seat
+  const viewerJoin = await ack(viewer, 'room:join', { ...profile('Viewer'), roomCode });
+  assert.equal(viewerJoin.success, true);
+  assert.equal(viewerJoin.isSpectator, true);
+  await delay(50);
+  assert.equal(latest.spectators.length, 1);
+
+  // Quick reactions broadcast cleanly and rate-limit rapid spam
+  const receivedReactions = [];
+  host.on('game:reaction', (r) => receivedReactions.push(r));
+  viewer.emit('game:react', { emoji: '🔥' });
+  viewer.emit('game:react', { emoji: '👏' }); // immediate spam should be dropped by 1.5s cooldown
+  await delay(100);
+  assert.equal(receivedReactions.length, 1);
+  assert.equal(receivedReactions[0].emoji, '🔥');
+  assert.equal(receivedReactions[0].isSpectator, true);
+
+  // Host transfers host to Bob
+  host.emit('room:transfer_host', { targetPlayerId: bob.id });
+  await delay(100);
+  assert.equal(latest.hostId, bob.id);
+
+  // Old host (Alice) can no longer kick Charlie, but new host (Bob) can
+  host.emit('room:kick_player', { targetPlayerId: charlie.id });
+  await delay(80);
+  assert.equal(latest.players.find((p) => p.id === charlie.id)?.isEliminated, false);
+
+  const kickedPromise = once(charlie, 'room:kicked');
+  bob.emit('room:kick_player', { targetPlayerId: charlie.id });
+  const [kickedPayload] = await kickedPromise;
+  assert.match(kickedPayload.reason, /removed/i);
+  await delay(80);
+  assert.equal(latest.players.find((p) => p.id === charlie.id)?.isEliminated, true);
+
+  // New host (Bob) ends match -> Spectator promotes into player roster for next match
+  const overPromise = once(bob, 'game:over');
+  bob.emit('game:end_match');
+  await overPromise;
+
+  const promotedPromise = once(viewer, 'room:joined');
+  viewer.emit('room:join_as_player');
+  const [promoted] = await promotedPromise;
+  assert.equal(promoted.isSpectator, false);
+  assert.ok(promoted.player);
+
+  host.disconnect();
+  bob.disconnect();
+  charlie.disconnect();
+  viewer.disconnect();
+  await delay(100);
 });

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   RoomState,
   Player,
+  GameReaction,
+  QUICK_REACTIONS,
   getNextPlayerIndex,
   calculateWordScore,
   getSpeedEvaluation,
@@ -22,12 +24,16 @@ import {
   Zap,
   ArrowRight,
   Lock,
-  Flag
+  Flag,
+  Eye,
+  Crown,
+  UserX
 } from 'lucide-react';
 import { ViolationBanner } from './ViolationBanner.js';
 import { WordChain } from './WordChain.js';
 import { PlayerAvatar, getCardPatternStyle, hexToRgba } from './PlayerAvatar.js';
 import { SlidingTabs } from './SlidingTabs.js';
+import { EmojiGraphic } from './EmojiGraphic.js';
 import { sounds } from '../utils/audio.js';
 
 /**
@@ -187,11 +193,16 @@ const AnimatedScore: React.FC<{ value: number; className?: string }> = ({ value,
 
 interface GameBoardProps {
   roomState: RoomState;
-  currentPlayer: Player;
+  currentPlayer: Player | null;
+  isSpectator?: boolean;
   onSubmitWord: (word: string) => void;
   onRequestEndMatch?: () => void;
   canEndMatch?: boolean;
   endMatchDisabledLabel?: string;
+  reactions?: GameReaction[];
+  onSendReaction?: (emoji: string) => void;
+  onRequestKick?: (targetId: string, targetName: string) => void;
+  onRequestTransferHost?: (targetId: string, targetName: string) => void;
   isPaused?: boolean;
   isPassAndPlay?: boolean;
 }
@@ -206,22 +217,29 @@ function formatClock(totalSeconds: number): string {
 export const GameBoard: React.FC<GameBoardProps> = ({
   roomState,
   currentPlayer,
+  isSpectator = false,
   onSubmitWord,
   onRequestEndMatch,
   canEndMatch = false,
   endMatchDisabledLabel,
+  reactions = [],
+  onSendReaction,
+  onRequestKick,
+  onRequestTransferHost,
   isPaused = false,
   isPassAndPlay = false
 }) => {
   const [wordInput, setWordInput] = useState('');
   const [rosterView, setRosterView] = useState<'order' | 'rank'>('order');
+  const [reactCooling, setReactCooling] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const prevTurnKeyRef = useRef<string>('');
   const localTurnStartRef = useRef<number>(Date.now());
 
   const isBoardPaused = isPaused || Boolean(roomState.endMatchVote);
+  const isHost = Boolean(currentPlayer?.isHost);
   const activePlayer = roomState.players[roomState.currentTurnIndex];
-  const isMyTurn = isPassAndPlay || activePlayer?.id === currentPlayer.id;
+  const isMyTurn = !isSpectator && (isPassAndPlay || activePlayer?.id === currentPlayer?.id);
   const currentLetter = roomState.currentLetter.toUpperCase();
   const currentLetterLower = roomState.currentLetter.toLowerCase();
   const minLen = roomState.settings.minWordLength || 3;
@@ -229,7 +247,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const nextPlayerIdx = getNextPlayerIndex(roomState, roomState.currentTurnIndex);
   const nextPlayer =
     nextPlayerIdx !== roomState.currentTurnIndex ? roomState.players[nextPlayerIdx] : undefined;
-  const isUpNext = !isPassAndPlay && !isMyTurn && nextPlayer?.id === currentPlayer.id;
+  const isUpNext = !isSpectator && !isPassAndPlay && !isMyTurn && nextPlayer?.id === currentPlayer?.id;
+
+  const handleQuickReact = (emoji: string) => {
+    if (!onSendReaction || reactCooling) return;
+    onSendReaction(emoji);
+    setReactCooling(true);
+    setTimeout(() => setReactCooling(false), 1500);
+  };
 
   const turnKey = `${roomState.turnCount}-${roomState.currentTurnIndex}-${activePlayer?.id || ''}`;
 
@@ -385,10 +410,22 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               <Lock className="w-3.5 h-3.5 text-ink-muted" />
               <strong className="text-ink font-mono">{burnedCount}</strong> burned
             </span>
+            {(roomState.spectators?.length || 0) > 0 && (
+              <span className="inline-flex items-center gap-1 text-teal-text">
+                <Eye className="w-3.5 h-3.5" />
+                <strong className="font-mono">{roomState.spectators.length}</strong> watching
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-2 text-xs text-ink-muted flex-wrap">
+          {isSpectator && (
+            <span className="px-2.5 py-1 rounded-lg bg-teal-tint text-teal-text border border-teal/35 font-semibold inline-flex items-center gap-1">
+              <Eye className="w-3.5 h-3.5" />
+              <span>Spectating</span>
+            </span>
+          )}
           <span className="px-2.5 py-1 rounded-lg bg-board border border-line font-medium text-ink">
             {roomState.settings.gameMode === 'strikes'
               ? `${roomState.settings.maxStrikes} strikes`
@@ -422,7 +459,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.45fr)_minmax(310px,1fr)] gap-5 items-start">
         {/* Left: Active Game Table */}
         <section
-          className={`glass-panel rounded-2xl border-2 overflow-hidden transition-all duration-300 ${
+          className={`relative glass-panel rounded-2xl border-2 overflow-hidden transition-all duration-300 ${
             isTensionHigh
               ? 'border-vermilion/85 shadow-[0_0_36px_-8px_rgba(224,109,92,0.45)]'
               : isTurnUrgent
@@ -432,6 +469,24 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               : 'border-line/70'
           }`}
         >
+          {/* Floating Quick Reactions Overlay */}
+          {reactions.length > 0 && (
+            <div
+              className="pointer-events-none absolute right-4 bottom-20 z-30 flex flex-col items-end gap-1.5"
+              aria-live="polite"
+            >
+              {reactions.map((r) => (
+                <div
+                  key={r.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-modal border text-xs font-semibold text-ink animate-reaction-float"
+                  style={{ borderColor: hexToRgba(r.senderColor, 0.6) }}
+                >
+                  <EmojiGraphic emoji={r.emoji} sizePx={18} />
+                  <span className="truncate max-w-[110px]">{r.senderName}</span>
+                </div>
+              ))}
+            </div>
+          )}
           {/* Turn Status Bar */}
           <div
             className={`px-5 py-3 flex items-center justify-between gap-2 text-sm font-semibold border-b ${
@@ -564,7 +619,17 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               isPaused={isBoardPaused}
             />
 
-            {/* Word Composer Form */}
+            {/* Word Composer Form (or Spectator Strip) */}
+            {isSpectator ? (
+              <div className="rounded-xl bg-board/80 border border-line px-4 py-3 text-sm text-ink-muted flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-teal-text shrink-0" />
+                  <span>
+                    Watching live — you can join the next match when this round finishes.
+                  </span>
+                </span>
+              </div>
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-3">
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
@@ -664,6 +729,30 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 </div>
               )}
             </form>
+            )}
+
+            {/* Quick Reactions Bar (Online Matches for Players & Spectators) */}
+            {onSendReaction && (
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                <span className="text-xs text-ink-muted">React</span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {QUICK_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      disabled={reactCooling}
+                      onClick={() => handleQuickReact(emoji)}
+                      aria-label={`Send ${emoji} reaction`}
+                      className={`h-9 w-10 rounded-xl glass-pill inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal ${
+                        reactCooling ? 'opacity-55 cursor-not-allowed' : ''
+                      }`}
+                    >
+                      <EmojiGraphic emoji={emoji} sizePx={20} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Vote Resumed Notice */}
             {roomState.voteNotice && !roomState.endMatchVote && (
@@ -761,8 +850,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               {displayedPlayers.map((p, idx) => {
                 const isActive = p.id === activePlayer?.id;
                 const isNext = !isActive && nextPlayer?.id === p.id && !p.isEliminated;
-                const isSelf = !isPassAndPlay && p.id === currentPlayer.id;
+                const isSelf = !isSpectator && !isPassAndPlay && p.id === currentPlayer?.id;
                 const isReconnecting = !p.isConnected && !p.isEliminated;
+                const canModerate = !isPassAndPlay && isHost && !isSelf;
                 const hasFinalTurnPending =
                   isFinalRound && (roomState.finalRoundRemainingIds || []).includes(p.id);
 
@@ -847,9 +937,33 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                       </div>
                     </div>
 
-                    <span className="font-mono text-sm font-bold text-ink tabular-nums shrink-0">
-                      <AnimatedScore value={p.score} />
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canModerate && !p.isEliminated && p.isConnected && onRequestTransferHost && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestTransferHost(p.id, p.name)}
+                          title={`Make ${p.name} host`}
+                          aria-label={`Transfer host to ${p.name}`}
+                          className="w-6 h-6 rounded-md bg-surface/80 hover:bg-ochre-tint text-ink-muted hover:text-ochre-dark border border-line inline-flex items-center justify-center transition-colors"
+                        >
+                          <Crown className="w-3 h-3" />
+                        </button>
+                      )}
+                      {canModerate && onRequestKick && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestKick(p.id, p.name)}
+                          title={`Kick ${p.name}`}
+                          aria-label={`Kick ${p.name}`}
+                          className="w-6 h-6 rounded-md bg-surface/80 hover:bg-vermilion-tint text-ink-muted hover:text-vermilion-dark border border-line inline-flex items-center justify-center transition-colors"
+                        >
+                          <UserX className="w-3 h-3" />
+                        </button>
+                      )}
+                      <span className="font-mono text-sm font-bold text-ink tabular-nums min-w-[30px] text-right">
+                        <AnimatedScore value={p.score} />
+                      </span>
+                    </div>
                   </div>
                 );
               })}

@@ -2,8 +2,12 @@ import { randomUUID } from 'crypto';
 import { Server, Socket } from 'socket.io';
 import {
   MAX_PLAYERS,
+  MAX_SPECTATORS,
+  QUICK_REACTIONS,
   RoomState,
   Player,
+  Spectator,
+  GameReaction,
   GameSettings,
   CardPattern,
   AvatarFrame,
@@ -34,6 +38,7 @@ import {
 const DEFAULT_RECONNECT_GRACE_MS = 25_000;
 const END_MATCH_VOTE_DURATION_SEC = 20;
 const END_MATCH_VOTE_COOLDOWN_MS = 60_000;
+const REACTION_COOLDOWN_MS = 1_500;
 
 export class RoomManager {
   private submittingRooms = new Set<string>();
@@ -44,6 +49,7 @@ export class RoomManager {
   private graceTimers = new Map<string, NodeJS.Timeout>();
   private pausedTurnElapsedMs = new Map<string, number>();
   private playerVoteCooldownUntil = new Map<string, number>(); // key: `${code}:${playerId}`
+  private reactionCooldownUntil = new Map<string, number>(); // key: socket.id
   private io: Server<ClientToServerEvents, ServerToClientEvents>;
   private reconnectGraceMs: number;
 
@@ -97,7 +103,14 @@ export class RoomManager {
   public joinRoom(
     socket: Socket<ClientToServerEvents, ServerToClientEvents>,
     payload: JoinRoomPayload
-  ): { success: boolean; error?: string; room?: RoomState; reconnectToken?: string } {
+  ): {
+    success: boolean;
+    error?: string;
+    room?: RoomState;
+    isSpectator?: boolean;
+    spectator?: Spectator;
+    reconnectToken?: string;
+  } {
     this.leaveRoom(socket);
 
     const code = payload.roomCode.trim().toUpperCase();
@@ -115,8 +128,29 @@ export class RoomManager {
       }
     }
 
-    if (room.status !== 'lobby') {
-      return { success: false, error: 'Game is currently in progress.' };
+    // Join as spectator if explicitly requested OR if the match is already underway
+    const shouldSpectate = Boolean(payload.asSpectator) || room.status !== 'lobby';
+    if (shouldSpectate) {
+      if (!room.spectators) room.spectators = [];
+      if (room.spectators.length >= MAX_SPECTATORS) {
+        return { success: false, error: `Spectator seats are full (max ${MAX_SPECTATORS}).` };
+      }
+      const trimmed = payload.playerName.trim() || `Spectator ${room.spectators.length + 1}`;
+      const spectator: Spectator = {
+        id: socket.id,
+        name: trimmed,
+        avatar: payload.avatar || '🦉',
+        color: payload.color || '#5D7A3A',
+        title: payload.title || undefined,
+        cardPattern: payload.cardPattern || 'stripes',
+        avatarFrame: payload.avatarFrame || 'rounded',
+        joinedAt: Date.now()
+      };
+      room.spectators.push(spectator);
+      this.socketToRoom.set(socket.id, code);
+      socket.join(code);
+      this.broadcastRoomUpdate(code);
+      return { success: true, room, isSpectator: true, spectator };
     }
 
     if (room.players.length >= MAX_PLAYERS) {
@@ -158,7 +192,7 @@ export class RoomManager {
     socket.join(code);
 
     this.broadcastRoomUpdate(code);
-    return { success: true, room, reconnectToken };
+    return { success: true, room, isSpectator: false, reconnectToken };
   }
 
   public rejoinRoom(
@@ -258,10 +292,23 @@ export class RoomManager {
     if (!code) return;
 
     this.socketToRoom.delete(socket.id);
+    this.reactionCooldownUntil.delete(socket.id);
     socket.leave(code);
 
     const room = this.rooms.get(code);
     if (!room) return;
+
+    // Check if leaving socket is a spectator
+    const spectatorIdx = (room.spectators || []).findIndex((s) => s.id === socket.id);
+    if (spectatorIdx !== -1) {
+      room.spectators.splice(spectatorIdx, 1);
+      if (!room.players.some((p) => p.isConnected) && room.spectators.length === 0) {
+        this.destroyRoom(code);
+        return;
+      }
+      this.broadcastRoomUpdate(code);
+      return;
+    }
 
     const playerIndex = room.players.findIndex((p) => p.id === socket.id);
     if (playerIndex === -1) return;
@@ -272,11 +319,20 @@ export class RoomManager {
       room.players.splice(playerIndex, 1);
       this.removePlayerToken(code, leavingPlayer);
       if (room.players.length === 0) {
+        for (const spec of room.spectators || []) {
+          const specSock = this.io.sockets.sockets.get(spec.id);
+          if (specSock) {
+            specSock.emit('room:kicked', { reason: 'All players left the room.' });
+            specSock.leave(code);
+          }
+          this.socketToRoom.delete(spec.id);
+        }
         this.destroyRoom(code);
         return;
       }
       if (leavingPlayer.isHost && room.players.length > 0) {
         room.players[0].isHost = true;
+        room.players[0].isReady = true;
         room.hostId = room.players[0].id;
       }
       this.broadcastRoomUpdate(code);
@@ -286,6 +342,14 @@ export class RoomManager {
     leavingPlayer.isConnected = false;
 
     if (!room.players.some((p) => p.isConnected)) {
+      for (const spec of room.spectators || []) {
+        const specSock = this.io.sockets.sockets.get(spec.id);
+        if (specSock) {
+          specSock.emit('room:kicked', { reason: 'All players left the room.' });
+          specSock.leave(code);
+        }
+        this.socketToRoom.delete(spec.id);
+      }
       this.destroyRoom(code);
       return;
     }
@@ -478,6 +542,210 @@ export class RoomManager {
       player.isReady = !player.isReady;
       this.broadcastRoomUpdate(code);
     }
+  }
+
+  public kickPlayer(
+    socket: Socket<ClientToServerEvents, ServerToClientEvents>,
+    targetPlayerId: string
+  ): void {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room || room.hostId !== socket.id) return;
+    if (targetPlayerId === socket.id) return;
+
+    // Check spectators first
+    const specIdx = (room.spectators || []).findIndex((s) => s.id === targetPlayerId);
+    if (specIdx !== -1) {
+      room.spectators.splice(specIdx, 1);
+      this.socketToRoom.delete(targetPlayerId);
+      this.reactionCooldownUntil.delete(targetPlayerId);
+      const targetSock = this.io.sockets.sockets.get(targetPlayerId);
+      if (targetSock) {
+        targetSock.emit('room:kicked', { reason: 'You were removed from the room by the host.' });
+        targetSock.leave(code);
+      }
+      this.broadcastRoomUpdate(code);
+      return;
+    }
+
+    const playerIndex = room.players.findIndex((p) => p.id === targetPlayerId);
+    if (playerIndex === -1) return;
+    const targetPlayer = room.players[playerIndex];
+
+    // Cancel any reconnect grace timer & remove token so kicked user cannot auto-rejoin
+    const graceKey = this.getGraceKey(code, targetPlayer.id);
+    const graceTimer = this.graceTimers.get(graceKey);
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      this.graceTimers.delete(graceKey);
+    }
+    this.removePlayerToken(code, targetPlayer);
+    this.socketToRoom.delete(targetPlayer.id);
+    this.reactionCooldownUntil.delete(targetPlayer.id);
+
+    const targetSock = this.io.sockets.sockets.get(targetPlayer.id);
+    if (targetSock) {
+      targetSock.emit('room:kicked', { reason: 'You were removed from the room by the host.' });
+      targetSock.leave(code);
+    }
+
+    if (room.status === 'lobby') {
+      room.players.splice(playerIndex, 1);
+      this.broadcastRoomUpdate(code);
+      return;
+    }
+
+    targetPlayer.isConnected = false;
+    this.eliminateDisconnectedPlayer(code, room, targetPlayer);
+  }
+
+  public transferHost(
+    socket: Socket<ClientToServerEvents, ServerToClientEvents>,
+    targetPlayerId: string
+  ): void {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room || room.hostId !== socket.id) return;
+    if (targetPlayerId === socket.id) return;
+
+    const currentHost = room.players.find((p) => p.id === socket.id);
+    const target = room.players.find((p) => p.id === targetPlayerId && p.isConnected);
+    if (!currentHost || !target) return;
+
+    currentHost.isHost = false;
+    target.isHost = true;
+    target.isReady = true;
+    room.hostId = target.id;
+    this.broadcastRoomUpdate(code);
+  }
+
+  public joinAsPlayer(socket: Socket<ClientToServerEvents, ServerToClientEvents>): void {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room || room.status === 'playing') return;
+
+    const specIdx = (room.spectators || []).findIndex((s) => s.id === socket.id);
+    if (specIdx === -1) return;
+
+    if (room.players.length >= MAX_PLAYERS) {
+      socket.emit('room:error', { message: `Room is full (max ${MAX_PLAYERS} players).` });
+      return;
+    }
+
+    const [spec] = room.spectators.splice(specIdx, 1);
+    const nameExists = room.players.some(
+      (p) => p.name.toLowerCase() === spec.name.toLowerCase()
+    );
+    const finalName = nameExists ? `${spec.name} (${room.players.length + 1})` : spec.name;
+
+    const player: Player = {
+      id: socket.id,
+      name: finalName,
+      avatar: spec.avatar,
+      color: spec.color,
+      title: spec.title,
+      cardPattern: spec.cardPattern,
+      avatarFrame: spec.avatarFrame,
+      isHost: false,
+      isReady: room.status === 'game_over',
+      isConnected: true,
+      strikes: 0,
+      isEliminated: room.status === 'game_over',
+      score: 0,
+      wordsPlayedCount: 0,
+      streak: 0,
+      bestStreak: 0,
+      totalResponseMs: 0
+    };
+
+    const reconnectToken = randomUUID();
+    this.roomTokens.get(code)?.set(reconnectToken, player);
+    room.players.push(player);
+
+    socket.emit('room:joined', {
+      player,
+      isSpectator: false,
+      roomState: room,
+      reconnectToken
+    });
+    this.broadcastRoomUpdate(code);
+  }
+
+  public becomeSpectator(socket: Socket<ClientToServerEvents, ServerToClientEvents>): void {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room || room.status !== 'lobby') return;
+
+    const playerIdx = room.players.findIndex((p) => p.id === socket.id);
+    if (playerIdx === -1) return;
+    const player = room.players[playerIdx];
+    if (player.isHost) {
+      socket.emit('room:error', { message: 'Transfer host before switching to spectator.' });
+      return;
+    }
+    if ((room.spectators || []).length >= MAX_SPECTATORS) {
+      socket.emit('room:error', { message: `Spectator seats are full (max ${MAX_SPECTATORS}).` });
+      return;
+    }
+
+    room.players.splice(playerIdx, 1);
+    this.removePlayerToken(code, player);
+
+    const spectator: Spectator = {
+      id: socket.id,
+      name: player.name,
+      avatar: player.avatar,
+      color: player.color,
+      title: player.title,
+      cardPattern: player.cardPattern,
+      avatarFrame: player.avatarFrame,
+      joinedAt: Date.now()
+    };
+    room.spectators.push(spectator);
+
+    socket.emit('room:joined', {
+      player: null,
+      spectator,
+      isSpectator: true,
+      roomState: room
+    });
+    this.broadcastRoomUpdate(code);
+  }
+
+  public sendReaction(
+    socket: Socket<ClientToServerEvents, ServerToClientEvents>,
+    emoji: string
+  ): void {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room) return;
+    if (!(QUICK_REACTIONS as readonly string[]).includes(emoji)) return;
+
+    const now = Date.now();
+    const cooldown = this.reactionCooldownUntil.get(socket.id) ?? 0;
+    if (now < cooldown) return;
+
+    const player = room.players.find((p) => p.id === socket.id);
+    const spectator = player ? undefined : (room.spectators || []).find((s) => s.id === socket.id);
+    const sender = player || spectator;
+    if (!sender) return;
+
+    this.reactionCooldownUntil.set(socket.id, now + REACTION_COOLDOWN_MS);
+    const reaction: GameReaction = {
+      id: randomUUID(),
+      emoji,
+      senderId: sender.id,
+      senderName: sender.name,
+      senderColor: sender.color,
+      isSpectator: Boolean(spectator),
+      timestamp: now
+    };
+    this.io.to(code).emit('game:reaction', reaction);
   }
 
   public startGame(socket: Socket<ClientToServerEvents, ServerToClientEvents>): void {

@@ -25,10 +25,18 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (socketHook.room && socketHook.currentPlayer && view === 'home') {
+    if (socketHook.room && (socketHook.currentPlayer || socketHook.currentSpectator) && view === 'home') {
       setView('online');
     }
-  }, [socketHook.room, socketHook.currentPlayer, view]);
+  }, [socketHook.room, socketHook.currentPlayer, socketHook.currentSpectator, view]);
+
+  // Return cleanly to Home if kicked or room closed
+  useEffect(() => {
+    if (view === 'online' && !socketHook.room && socketHook.error) {
+      setView('home');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, [view, socketHook.room, socketHook.error]);
 
   const handleCreateRoom = async (profile: PlayerCardProfile) => {
     try {
@@ -43,12 +51,13 @@ export function App() {
     }
   };
 
-  const handleJoinRoom = async (code: string, profile: PlayerCardProfile) => {
+  const handleJoinRoom = async (code: string, profile: PlayerCardProfile, asSpectator = false) => {
     try {
       await socketHook.joinRoom(code, profile.name, profile.avatar, profile.color, {
         title: profile.title,
         cardPattern: profile.cardPattern,
-        avatarFrame: profile.avatarFrame
+        avatarFrame: profile.avatarFrame,
+        asSpectator
       });
       setView('online');
     } catch {

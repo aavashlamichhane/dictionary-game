@@ -15,7 +15,7 @@ import { LandingDemoVisualizer } from '../components/LandingDemoVisualizer.js';
 
 interface HomeProps {
   onCreateRoom: (profile: PlayerCardProfile) => void;
-  onJoinRoom: (code: string, profile: PlayerCardProfile) => void;
+  onJoinRoom: (code: string, profile: PlayerCardProfile, asSpectator?: boolean) => void;
   onStartPassAndPlay: () => void;
   onOpenRules: () => void;
   initialRoomCode?: string;
@@ -50,6 +50,7 @@ export const Home: React.FC<HomeProps> = ({
   const [profile, setProfile] = useState<PlayerCardProfile>(loadSavedProfile);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [showJoinForm, setShowJoinForm] = useState(Boolean(initialRoomCode));
+  const [joinAsSpectator, setJoinAsSpectator] = useState(false);
   const [nameWarning, setNameWarning] = useState(false);
 
   useEffect(() => {
@@ -101,7 +102,7 @@ export const Home: React.FC<HomeProps> = ({
     const cleaned = { ...profile, name: profile.name.trim(), title: profile.title.trim() };
     savePlayerProfile(cleaned);
     sounds.playChime();
-    onJoinRoom(roomCode.trim(), cleaned);
+    onJoinRoom(roomCode.trim(), cleaned, joinAsSpectator);
   };
 
   return (
@@ -165,30 +166,45 @@ export const Home: React.FC<HomeProps> = ({
           {showJoinForm && (
             <form
               onSubmit={handleJoinSubmit}
-              className="glass-panel rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-end gap-3 animate-fade-in"
+              className="glass-panel rounded-2xl p-4 space-y-3 animate-fade-in"
             >
-              <div className="flex-1 space-y-1.5">
-                <label htmlFor="join-room-code" className="text-sm font-medium text-ink block">
-                  Room code
-                </label>
-                <input
-                  id="join-room-code"
-                  type="text"
-                  value={roomCode}
-                  onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
-                  placeholder="WORD-XXXX"
-                  maxLength={9}
-                  autoFocus
-                  className="w-full px-3.5 py-2.5 bg-board border border-line rounded-xl text-ink font-mono font-bold text-base tracking-widest uppercase placeholder:text-ink-muted/50 focus:outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
-                />
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+                <div className="flex-1 space-y-1.5">
+                  <label htmlFor="join-room-code" className="text-sm font-medium text-ink block">
+                    Room code
+                  </label>
+                  <input
+                    id="join-room-code"
+                    type="text"
+                    value={roomCode}
+                    onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                    placeholder="WORD-XXXX"
+                    maxLength={9}
+                    autoFocus
+                    className="w-full px-3.5 py-2.5 bg-board border border-line rounded-xl text-ink font-mono font-bold text-base tracking-widest uppercase placeholder:text-ink-muted/50 focus:outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!roomCode.trim()}
+                  className="ts-button px-5 py-2.5 text-sm sm:text-base shrink-0"
+                >
+                  {joinAsSpectator ? 'Watch room' : 'Enter room'}
+                </button>
               </div>
-              <button
-                type="submit"
-                disabled={!roomCode.trim()}
-                className="ts-button px-5 py-2.5 text-sm sm:text-base shrink-0"
-              >
-                Enter room
-              </button>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-ink-muted">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none text-ink">
+                  <input
+                    type="checkbox"
+                    checked={joinAsSpectator}
+                    onChange={(e) => setJoinAsSpectator(e.target.checked)}
+                    className="w-4 h-4 rounded border-line accent-teal"
+                  />
+                  <span>Join as spectator</span>
+                </label>
+                <span>In-progress matches automatically join as spectator</span>
+              </div>
             </form>
           )}
 

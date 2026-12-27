@@ -18,7 +18,10 @@ import {
   Link2,
   Upload,
   AlertCircle,
-  Palette
+  Palette,
+  Eye,
+  UserPlus,
+  UserX
 } from 'lucide-react';
 import { sounds } from '../utils/audio.js';
 import { parseGameFile } from '../utils/gameStorage.js';
@@ -28,7 +31,8 @@ import { MatchRulesForm } from './MatchRulesForm.js';
 
 interface LobbyProps {
   roomState: RoomState;
-  currentPlayer: Player;
+  currentPlayer: Player | null;
+  isSpectator?: boolean;
   onUpdateSettings: (settings: Partial<GameSettings>) => void;
   onUpdateProfile: (profile: {
     avatar?: string;
@@ -41,17 +45,26 @@ interface LobbyProps {
   onStartGame: () => void;
   onImportGame: (gameData: any) => Promise<void>;
   onClearImportedGame: () => void;
+  onRequestKick?: (targetId: string, targetName: string) => void;
+  onRequestTransferHost?: (targetId: string, targetName: string) => void;
+  onJoinAsPlayer?: () => void;
+  onBecomeSpectator?: () => void;
 }
 
 export const Lobby: React.FC<LobbyProps> = ({
   roomState,
   currentPlayer,
+  isSpectator = false,
   onUpdateSettings,
   onUpdateProfile,
   onToggleReady,
   onStartGame,
   onImportGame,
-  onClearImportedGame
+  onClearImportedGame,
+  onRequestKick,
+  onRequestTransferHost,
+  onJoinAsPlayer,
+  onBecomeSpectator
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -59,9 +72,10 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [isImporting, setIsImporting] = useState(false);
   const [showCustomize, setShowCustomize] = useState(false);
 
-  const isHost = currentPlayer.isHost;
+  const isHost = Boolean(currentPlayer?.isHost);
   const connectedCount = roomState.players.filter((p) => p.isConnected).length;
   const allReady = roomState.players.every((p) => !p.isConnected || p.isReady);
+  const spectators = roomState.spectators || [];
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(roomState.code);
@@ -141,17 +155,33 @@ export const Lobby: React.FC<LobbyProps> = ({
               </h2>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowCustomize((v) => !v)}
-              className="h-8 px-2.5 rounded-lg bg-board hover:bg-tray border border-line text-xs font-medium text-ink inline-flex items-center gap-1.5 transition-colors"
-            >
-              <Palette className="w-3.5 h-3.5 text-teal-text" />
-              <span>{showCustomize ? 'Done' : 'Edit my card'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {!isSpectator && currentPlayer && (
+                <button
+                  type="button"
+                  onClick={() => setShowCustomize((v) => !v)}
+                  className="h-8 px-2.5 rounded-lg bg-board hover:bg-tray border border-line text-xs font-medium text-ink inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Palette className="w-3.5 h-3.5 text-teal-text" />
+                  <span>{showCustomize ? 'Done' : 'Edit my card'}</span>
+                </button>
+              )}
+
+              {!isSpectator && !isHost && onBecomeSpectator && (
+                <button
+                  type="button"
+                  onClick={onBecomeSpectator}
+                  className="h-8 px-2.5 rounded-lg bg-board hover:bg-tray border border-line text-xs font-medium text-ink-muted hover:text-ink inline-flex items-center gap-1.5 transition-colors"
+                  title="Switch to spectator seat"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Spectate</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {showCustomize && (
+          {showCustomize && currentPlayer && (
             <div className="p-4 rounded-xl bg-board border border-line animate-fade-in">
               <PlayerCardEditor
                 profile={{
@@ -171,7 +201,8 @@ export const Lobby: React.FC<LobbyProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-96 overflow-y-auto pr-1">
             {roomState.players.map((player) => {
-              const isSelf = player.id === currentPlayer.id;
+              const isSelf = Boolean(currentPlayer && player.id === currentPlayer.id);
+              const canModerate = isHost && !isSelf;
               return (
                 <div
                   key={player.id}
@@ -205,7 +236,29 @@ export const Lobby: React.FC<LobbyProps> = ({
                       </span>
                     )}
 
-                    <div className="shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canModerate && onRequestTransferHost && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestTransferHost(player.id, player.name)}
+                          title={`Make ${player.name} host`}
+                          aria-label={`Transfer host to ${player.name}`}
+                          className="w-6 h-6 rounded-md bg-surface/92 hover:bg-ochre-tint text-ink-muted hover:text-ochre-dark border border-line/70 inline-flex items-center justify-center transition-colors"
+                        >
+                          <Crown className="w-3 h-3" />
+                        </button>
+                      )}
+                      {canModerate && onRequestKick && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestKick(player.id, player.name)}
+                          title={`Kick ${player.name}`}
+                          aria-label={`Kick ${player.name}`}
+                          className="w-6 h-6 rounded-md bg-surface/92 hover:bg-vermilion-tint text-ink-muted hover:text-vermilion-dark border border-line/70 inline-flex items-center justify-center transition-colors"
+                        >
+                          <UserX className="w-3 h-3" />
+                        </button>
+                      )}
                       {player.isHost || player.isReady ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-felt-dark bg-surface/95 px-2 py-0.5 rounded-md border border-felt/35 shadow-board-xs">
                           <CheckCircle2 className="w-3 h-3 text-felt" />
@@ -249,6 +302,44 @@ export const Lobby: React.FC<LobbyProps> = ({
               );
             })}
           </div>
+
+          {/* Spectators strip */}
+          {spectators.length > 0 && (
+            <div className="pt-3 border-t border-line/80 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink-muted">
+                <Eye className="w-3.5 h-3.5 text-teal-text" />
+                <span>Spectators ({spectators.length})</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {spectators.map((spec) => (
+                  <div
+                    key={spec.id}
+                    className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-board border border-line text-xs"
+                  >
+                    <PlayerAvatar
+                      avatar={spec.avatar}
+                      name={spec.name}
+                      color={spec.color}
+                      frame={spec.avatarFrame}
+                      size="xs"
+                    />
+                    <span className="font-medium text-ink">{spec.name}</span>
+                    {isHost && onRequestKick && (
+                      <button
+                        type="button"
+                        onClick={() => onRequestKick(spec.id, spec.name)}
+                        title={`Remove spectator ${spec.name}`}
+                        aria-label={`Remove spectator ${spec.name}`}
+                        className="text-ink-muted hover:text-vermilion-dark transition-colors"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Continue Saved Match (.json) */}
@@ -324,7 +415,24 @@ export const Lobby: React.FC<LobbyProps> = ({
         />
 
         <div className="pt-2 border-t border-line">
-          {isHost ? (
+          {isSpectator ? (
+            <div className="space-y-2.5">
+              <div className="inline-flex items-center justify-center gap-2 w-full py-2 px-3 rounded-xl bg-teal-tint/60 border border-teal/35 text-xs font-semibold text-teal-text">
+                <Eye className="w-4 h-4" />
+                <span>You are in a spectator seat</span>
+              </div>
+              {onJoinAsPlayer && roomState.players.length < MAX_PLAYERS && (
+                <button
+                  type="button"
+                  onClick={onJoinAsPlayer}
+                  className="ts-button w-full py-3 text-base"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Join as player</span>
+                </button>
+              )}
+            </div>
+          ) : isHost ? (
             <div className="space-y-2">
               <button
                 type="button"
@@ -347,7 +455,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </p>
               )}
             </div>
-          ) : (
+          ) : currentPlayer ? (
             <button
               type="button"
               onClick={onToggleReady}
@@ -360,7 +468,7 @@ export const Lobby: React.FC<LobbyProps> = ({
               <CheckCircle2 className="w-4 h-4" />
               <span>{currentPlayer.isReady ? 'Ready (click to cancel)' : 'Ready up'}</span>
             </button>
-          )}
+          ) : null}
         </div>
       </aside>
     </div>

@@ -151,3 +151,7 @@ export const PLAYER_TITLES = [
   'Letter Thief',
   'Clutch Player'
 ] as const;
+
+export const QUICK_REACTIONS = ['🔥', '👏', '😱', '💀', '⚡', '😂'] as const;
+
+export const MAX_SPECTATORS = 24;

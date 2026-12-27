@@ -3,6 +3,8 @@ import { io, Socket } from 'socket.io-client';
 import {
   RoomState,
   Player,
+  Spectator,
+  GameReaction,
   GameSettings,
   Violation,
   WordEntry,
@@ -50,6 +52,9 @@ export function useSocket() {
   const [isConnected, setIsConnected] = useState(false);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [currentPlayer, setCurrentPlayer] = useState<Player | null>(null);
+  const [currentSpectator, setCurrentSpectator] = useState<Spectator | null>(null);
+  const [isSpectator, setIsSpectator] = useState(false);
+  const [reactions, setReactions] = useState<GameReaction[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [recentAcceptedWord, setRecentAcceptedWord] = useState<WordEntry | null>(null);
 
@@ -80,15 +85,19 @@ export function useSocket() {
     });
 
     socket.on('room:joined', (data) => {
-      setCurrentPlayer(data.player);
+      setCurrentPlayer(data.player || null);
+      setCurrentSpectator(data.spectator || null);
+      setIsSpectator(Boolean(data.isSpectator || (!data.player && data.spectator)));
       setRoom(data.roomState);
       setError(null);
-      if (data.reconnectToken) {
+      if (data.reconnectToken && data.player) {
         saveSession({
           roomCode: data.roomState.code,
           playerName: data.player.name,
           reconnectToken: data.reconnectToken
         });
+      } else if (data.isSpectator) {
+        saveSession(null);
       }
       sounds.playChime();
     });
@@ -96,14 +105,44 @@ export function useSocket() {
     socket.on('room:updated', (updatedRoom) => {
       setRoom(updatedRoom);
       if (socket.id) {
-        const found = updatedRoom.players.find((p) => p.id === socket.id);
-        if (found) setCurrentPlayer(found);
+        const foundPlayer = updatedRoom.players.find((p) => p.id === socket.id);
+        if (foundPlayer) {
+          setCurrentPlayer(foundPlayer);
+          setCurrentSpectator(null);
+          setIsSpectator(false);
+        } else {
+          const foundSpec = (updatedRoom.spectators || []).find((s) => s.id === socket.id);
+          if (foundSpec) {
+            setCurrentPlayer(null);
+            setCurrentSpectator(foundSpec);
+            setIsSpectator(true);
+          }
+        }
       }
+    });
+
+    socket.on('room:kicked', (data) => {
+      saveSession(null);
+      setRoom(null);
+      setCurrentPlayer(null);
+      setCurrentSpectator(null);
+      setIsSpectator(false);
+      setReactions([]);
+      setError(data.reason || 'You were removed from the room.');
+      sounds.playError();
     });
 
     socket.on('room:error', (data) => {
       setError(data.message);
       sounds.playError();
+    });
+
+    socket.on('game:reaction', (reaction) => {
+      setReactions((prev) => [...prev.slice(-7), reaction]);
+      sounds.playReaction();
+      setTimeout(() => {
+        setReactions((prev) => prev.filter((r) => r.id !== reaction.id));
+      }, 2400);
     });
 
     socket.on('game:word_accepted', (data) => {
@@ -208,6 +247,7 @@ export function useSocket() {
         title?: string;
         cardPattern?: CardPattern;
         avatarFrame?: AvatarFrame;
+        asSpectator?: boolean;
       }
     ): Promise<void> => {
       return new Promise((resolve, reject) => {
@@ -216,7 +256,9 @@ export function useSocket() {
 
         const saved = loadSession();
         const reconnectToken =
-          saved && saved.roomCode === roomCode.trim().toUpperCase() ? saved.reconnectToken : undefined;
+          !options?.asSpectator && saved && saved.roomCode === roomCode.trim().toUpperCase()
+            ? saved.reconnectToken
+            : undefined;
 
         socketRef.current.emit(
           'room:join',
@@ -228,6 +270,7 @@ export function useSocket() {
             title: options?.title,
             cardPattern: options?.cardPattern,
             avatarFrame: options?.avatarFrame,
+            asSpectator: options?.asSpectator,
             reconnectToken
           },
           (response) => {
@@ -251,6 +294,9 @@ export function useSocket() {
       socketRef.current.emit('room:leave');
       setRoom(null);
       setCurrentPlayer(null);
+      setCurrentSpectator(null);
+      setIsSpectator(false);
+      setReactions([]);
       setError(null);
       setRecentAcceptedWord(null);
     }
@@ -293,6 +339,36 @@ export function useSocket() {
   const submitWord = useCallback((word: string) => {
     if (socketRef.current) {
       socketRef.current.emit('game:submit_word', { word });
+    }
+  }, []);
+
+  const sendReaction = useCallback((emoji: string) => {
+    if (socketRef.current) {
+      socketRef.current.emit('game:react', { emoji });
+    }
+  }, []);
+
+  const kickPlayer = useCallback((targetPlayerId: string) => {
+    if (socketRef.current) {
+      socketRef.current.emit('room:kick_player', { targetPlayerId });
+    }
+  }, []);
+
+  const transferHost = useCallback((targetPlayerId: string) => {
+    if (socketRef.current) {
+      socketRef.current.emit('room:transfer_host', { targetPlayerId });
+    }
+  }, []);
+
+  const joinAsPlayer = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.emit('room:join_as_player');
+    }
+  }, []);
+
+  const becomeSpectator = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.emit('room:become_spectator');
     }
   }, []);
 
@@ -341,6 +417,9 @@ export function useSocket() {
     isConnected,
     room,
     currentPlayer,
+    currentSpectator,
+    isSpectator,
+    reactions,
     error,
     recentAcceptedWord,
     createRoom,
@@ -351,6 +430,11 @@ export function useSocket() {
     toggleReady,
     startGame,
     submitWord,
+    sendReaction,
+    kickPlayer,
+    transferHost,
+    joinAsPlayer,
+    becomeSpectator,
     endMatch,
     voteEndMatch,
     restartGame,

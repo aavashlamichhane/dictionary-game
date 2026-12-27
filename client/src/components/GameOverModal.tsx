@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import confetti from 'canvas-confetti';
 import { RoomState, rankPlayersForStandings } from '@dict-game/shared';
-import { Trophy, RotateCcw, Home, Skull, CheckCircle2, Download, Zap, Flame, BookOpen, Award, Crown } from 'lucide-react';
+import { Trophy, RotateCcw, Home, Skull, CheckCircle2, Download, Zap, Flame, BookOpen, Award, Crown, UserPlus } from 'lucide-react';
 import { exportGameFile } from '../utils/gameStorage.js';
 import { PlayerAvatar, hexToRgba } from './PlayerAvatar.js';
 import { PlayerCardPreview } from './PlayerCardPreview.js';
@@ -9,6 +9,8 @@ import { PlayerCardPreview } from './PlayerCardPreview.js';
 interface GameOverModalProps {
   roomState: RoomState;
   isHost: boolean;
+  isSpectator?: boolean;
+  onJoinAsPlayer?: () => void;
   onRestart: () => void;
   onLeave: () => void;
 }
@@ -16,6 +18,8 @@ interface GameOverModalProps {
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   roomState,
   isHost,
+  isSpectator = false,
+  onJoinAsPlayer,
   onRestart,
   onLeave
 }) => {
@@ -278,7 +282,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               <span>Leave</span>
             </button>
 
-            {isHost ? (
+            {isSpectator && onJoinAsPlayer ? (
+              <button type="button" onClick={onJoinAsPlayer} className="ts-button text-sm flex-1 sm:flex-none">
+                <UserPlus className="w-4 h-4" />
+                <span>Join next match</span>
+              </button>
+            ) : isHost ? (
               <button type="button" onClick={onRestart} className="ts-button text-sm flex-1 sm:flex-none">
                 <RotateCcw className="w-4 h-4" />
                 <span>Play again</span>

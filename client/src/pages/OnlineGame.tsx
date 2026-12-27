@@ -16,6 +16,13 @@ interface OnlineGameProps {
   onToggleTheme: (event?: React.MouseEvent) => void;
 }
 
+type ConfirmState =
+  | { type: 'leave' }
+  | { type: 'end_match' }
+  | { type: 'kick'; targetId: string; targetName: string }
+  | { type: 'transfer_host'; targetId: string; targetName: string }
+  | null;
+
 export const OnlineGame: React.FC<OnlineGameProps> = ({
   socketHook,
   onLeave,
@@ -27,12 +34,20 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
     isConnected,
     room,
     currentPlayer,
+    currentSpectator,
+    isSpectator,
+    reactions,
     error,
     updateSettings,
     updateProfile,
     toggleReady,
     startGame,
     submitWord,
+    sendReaction,
+    kickPlayer,
+    transferHost,
+    joinAsPlayer,
+    becomeSpectator,
     endMatch,
     voteEndMatch,
     restartGame,
@@ -40,9 +55,9 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
     clearImportedGame
   } = socketHook;
 
-  const [confirmAction, setConfirmAction] = useState<'leave' | 'end_match' | null>(null);
+  const [confirmState, setConfirmState] = useState<ConfirmState>(null);
 
-  if (!room || !currentPlayer) {
+  if (!room || (!currentPlayer && !currentSpectator)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-6 text-ink animate-fade-in">
         <div className="flex items-center gap-2.5 text-ink text-lg font-semibold">
@@ -60,16 +75,16 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
     );
   }
 
-  const isHost = currentPlayer.isHost;
+  const isHost = Boolean(currentPlayer?.isHost);
   const hostForceEnd = isHost && Boolean(room.settings.hostCanForceEnd);
   const playerVoteLimit = room.settings.playerEndVoteLimit ?? 1;
-  const myUsedVotes = room.endVoteUsageByPlayer?.[currentPlayer.id] ?? 0;
+  const myUsedVotes = currentPlayer ? room.endVoteUsageByPlayer?.[currentPlayer.id] ?? 0 : 0;
   const canSeeEndButton =
-    isHost || (!currentPlayer.isEliminated && room.settings.allowPlayerEndVotes !== false);
+    !isSpectator &&
+    Boolean(currentPlayer) &&
+    (isHost || (!currentPlayer!.isEliminated && room.settings.allowPlayerEndVotes !== false));
   const endMatchDisabledLabel =
-    !isHost && playerVoteLimit > 0 && myUsedVotes >= playerVoteLimit
-      ? 'Vote used'
-      : undefined;
+    !isHost && playerVoteLimit > 0 && myUsedVotes >= playerVoteLimit ? 'Vote used' : undefined;
 
   const majorityText =
     room.settings.endVoteMajority === 'unanimous'
@@ -79,8 +94,8 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
       : 'a majority (>50%)';
 
   const handleLeaveRequest = () => {
-    if (room.status === 'playing' || (room.status === 'lobby' && room.players.length > 1)) {
-      setConfirmAction('leave');
+    if (!isSpectator && (room.status === 'playing' || (room.status === 'lobby' && room.players.length > 1))) {
+      setConfirmState({ type: 'leave' });
     } else {
       onLeave();
     }
@@ -109,12 +124,19 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
           <Lobby
             roomState={room}
             currentPlayer={currentPlayer}
+            isSpectator={isSpectator}
             onUpdateSettings={updateSettings}
             onUpdateProfile={updateProfile}
             onToggleReady={toggleReady}
             onStartGame={startGame}
             onImportGame={importGame}
             onClearImportedGame={clearImportedGame}
+            onRequestKick={(targetId, targetName) => setConfirmState({ type: 'kick', targetId, targetName })}
+            onRequestTransferHost={(targetId, targetName) =>
+              setConfirmState({ type: 'transfer_host', targetId, targetName })
+            }
+            onJoinAsPlayer={joinAsPlayer}
+            onBecomeSpectator={becomeSpectator}
           />
         )}
 
@@ -123,17 +145,24 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
             <GameBoard
               roomState={room}
               currentPlayer={currentPlayer}
+              isSpectator={isSpectator}
               onSubmitWord={submitWord}
               canEndMatch={canSeeEndButton && !room.endMatchVote}
               endMatchDisabledLabel={endMatchDisabledLabel}
-              onRequestEndMatch={() => setConfirmAction('end_match')}
+              onRequestEndMatch={() => setConfirmState({ type: 'end_match' })}
+              reactions={reactions}
+              onSendReaction={sendReaction}
+              onRequestKick={(targetId, targetName) => setConfirmState({ type: 'kick', targetId, targetName })}
+              onRequestTransferHost={(targetId, targetName) =>
+                setConfirmState({ type: 'transfer_host', targetId, targetName })
+              }
             />
 
             {room.status === 'playing' && room.endMatchVote && (
               <EndMatchVoteModal
                 vote={room.endMatchVote}
                 players={room.players}
-                currentPlayerId={currentPlayer.id}
+                currentPlayerId={currentPlayer?.id || currentSpectator?.id || ''}
                 majorityMode={room.settings.endVoteMajority}
                 onVote={voteEndMatch}
               />
@@ -143,6 +172,8 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
               <GameOverModal
                 roomState={room}
                 isHost={isHost}
+                isSpectator={isSpectator}
+                onJoinAsPlayer={joinAsPlayer}
                 onRestart={restartGame}
                 onLeave={onLeave}
               />
@@ -152,7 +183,7 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
       </main>
 
       <ConfirmDialog
-        isOpen={confirmAction === 'leave'}
+        isOpen={confirmState?.type === 'leave'}
         title={room.status === 'playing' ? 'Leave active match?' : 'Leave room lobby?'}
         description={
           room.status === 'playing'
@@ -162,14 +193,14 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
         confirmLabel={room.status === 'playing' ? 'Yes, leave match' : 'Yes, leave room'}
         cancelLabel="Stay"
         onConfirm={() => {
-          setConfirmAction(null);
+          setConfirmState(null);
           onLeave();
         }}
-        onCancel={() => setConfirmAction(null)}
+        onCancel={() => setConfirmState(null)}
       />
 
       <ConfirmDialog
-        isOpen={confirmAction === 'end_match'}
+        isOpen={confirmState?.type === 'end_match'}
         title={hostForceEnd ? 'End match immediately?' : 'Call a vote to end the match?'}
         description={
           hostForceEnd
@@ -185,10 +216,41 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
         confirmLabel={hostForceEnd ? 'Yes, end match' : 'Call vote'}
         cancelLabel="Keep playing"
         onConfirm={() => {
-          setConfirmAction(null);
+          setConfirmState(null);
           endMatch();
         }}
-        onCancel={() => setConfirmAction(null)}
+        onCancel={() => setConfirmState(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmState?.type === 'kick'}
+        title={`Remove ${confirmState?.type === 'kick' ? confirmState.targetName : ''}?`}
+        description={
+          room.status === 'playing'
+            ? 'They will be removed from the room and eliminated from the current match immediately.'
+            : 'They will be removed from this room lobby immediately.'
+        }
+        confirmLabel="Remove"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          if (confirmState?.type === 'kick') kickPlayer(confirmState.targetId);
+          setConfirmState(null);
+        }}
+        onCancel={() => setConfirmState(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmState?.type === 'transfer_host'}
+        title={`Make ${confirmState?.type === 'transfer_host' ? confirmState.targetName : ''} the host?`}
+        description="They will gain full host controls for room settings, rematches, and moderation."
+        confirmLabel="Transfer host"
+        cancelLabel="Cancel"
+        tone="neutral"
+        onConfirm={() => {
+          if (confirmState?.type === 'transfer_host') transferHost(confirmState.targetId);
+          setConfirmState(null);
+        }}
+        onCancel={() => setConfirmState(null)}
       />
     </div>
   );

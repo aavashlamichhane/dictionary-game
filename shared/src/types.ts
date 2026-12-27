@@ -178,12 +178,34 @@ export interface EndMatchVote {
   timeRemaining: number; // seconds remaining to vote
 }
 
+export interface Spectator {
+  id: string;
+  name: string;
+  avatar: string;
+  color: string;
+  title?: string;
+  cardPattern?: CardPattern;
+  avatarFrame?: AvatarFrame;
+  joinedAt: number;
+}
+
+export interface GameReaction {
+  id: string;
+  emoji: string;
+  senderId: string;
+  senderName: string;
+  senderColor: string;
+  isSpectator?: boolean;
+  timestamp: number;
+}
+
 export interface RoomState {
   code: string;
   status: RoomStatus;
   settings: GameSettings;
   hostId: string;
   players: Player[];
+  spectators: Spectator[];
   currentTurnIndex: number;
   roundStartIndex: number;
   currentLetter: string;
@@ -226,6 +248,7 @@ export interface JoinRoomPayload {
   title?: string;
   cardPattern?: CardPattern;
   avatarFrame?: AvatarFrame;
+  asSpectator?: boolean;
   reconnectToken?: string;
 }
 
@@ -241,11 +264,19 @@ export interface SubmitWordPayload {
 
 // Socket events contract
 export interface ServerToClientEvents {
-  'room:joined': (data: { player: Player; roomState: RoomState; reconnectToken?: string }) => void;
+  'room:joined': (data: {
+    player: Player | null;
+    spectator?: Spectator;
+    isSpectator?: boolean;
+    roomState: RoomState;
+    reconnectToken?: string;
+  }) => void;
   'room:updated': (roomState: RoomState) => void;
   'room:error': (data: { message: string }) => void;
+  'room:kicked': (data: { reason: string }) => void;
   'game:word_accepted': (data: { wordEntry: WordEntry; nextLetter: string; nextPlayer: Player }) => void;
   'game:violation': (violation: Violation) => void;
+  'game:reaction': (reaction: GameReaction) => void;
   'game:over': (data: { winner: Player | null; reason: string; roomState: RoomState }) => void;
   'game:tick': (data: {
     timeRemaining: number;
@@ -261,7 +292,7 @@ export interface ClientToServerEvents {
   ) => void;
   'room:join': (
     payload: JoinRoomPayload,
-    callback: (response: { success: boolean; reconnectToken?: string; error?: string }) => void
+    callback: (response: { success: boolean; isSpectator?: boolean; reconnectToken?: string; error?: string }) => void
   ) => void;
   'room:rejoin': (
     payload: RejoinRoomPayload,
@@ -279,9 +310,14 @@ export interface ClientToServerEvents {
   }) => void;
   'room:toggle_ready': () => void;
   'room:start_game': () => void;
+  'room:kick_player': (payload: { targetPlayerId: string }) => void;
+  'room:transfer_host': (payload: { targetPlayerId: string }) => void;
+  'room:join_as_player': () => void;
+  'room:become_spectator': () => void;
   'room:import_game': (payload: { gameData: ExportedGameData }, callback: (response: { success: boolean; error?: string }) => void) => void;
   'room:clear_imported_game': () => void;
   'game:submit_word': (payload: SubmitWordPayload) => void;
+  'game:react': (payload: { emoji: string }) => void;
   'game:end_match': () => void;
   'game:vote_end_match': (payload: { vote: VoteChoice }) => void;
   'game:restart': () => void;

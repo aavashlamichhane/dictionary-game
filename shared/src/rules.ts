@@ -254,6 +254,7 @@ export function createInitialRoomState(
     settings: defaultSettings,
     hostId: host.id,
     players: [host],
+    spectators: [],
     currentTurnIndex: 0,
     roundStartIndex: 0,
     currentLetter: getRandomStartingLetter(),
