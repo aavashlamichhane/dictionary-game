@@ -1,340 +1,219 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Smartphone, HelpCircle, ArrowRight, Sparkles, Flame, Shield, Compass, KeyRound } from 'lucide-react';
+import {
+  AVATAR_FRAMES,
+  CARD_PATTERNS,
+  CURATED_COLORS,
+  EMOJI_AVATARS,
+  MAX_PLAYERS,
+  type AvatarFrame,
+  type CardPattern
+} from '@dict-game/shared';
+import { Users, Smartphone, KeyRound, AlertCircle } from 'lucide-react';
 import { sounds } from '../utils/audio.js';
+import { PlayerCardEditor, type PlayerCardProfile } from '../components/PlayerCardEditor.js';
+import { LandingDemoVisualizer } from '../components/LandingDemoVisualizer.js';
 
 interface HomeProps {
-  onCreateRoom: (name: string, avatar: string, color: string) => void;
-  onJoinRoom: (code: string, name: string, avatar: string, color: string) => void;
+  onCreateRoom: (profile: PlayerCardProfile) => void;
+  onJoinRoom: (code: string, profile: PlayerCardProfile) => void;
   onStartPassAndPlay: () => void;
   onOpenRules: () => void;
   initialRoomCode?: string;
+  serverError?: string | null;
 }
 
-const AVATARS = ['🦊', '🦉', '🦁', '🐸', '🐼', '🐯', '🐙', '🦄', '🦅', '🐺', '♟️', '⚡'];
-const CURATED_PALETTE = [
-  '#105666', // Midnight Green
-  '#839958', // Moss Green
-  '#D3968C', // Rosy Brown
-  '#0A3323', // Dark Green
-  '#B86B52', // Terracotta
-  '#466365', // Slate Teal
-  '#C29548', // Ochre
-  '#6D597A'  // Antique Plum
-];
+function loadSavedProfile(): PlayerCardProfile {
+  const savedPattern = localStorage.getItem('wordchain_player_pattern');
+  const savedFrame = localStorage.getItem('wordchain_player_frame');
+  return {
+    name: localStorage.getItem('wordchain_player_name') || '',
+    avatar: localStorage.getItem('wordchain_player_avatar') || EMOJI_AVATARS[0],
+    color: localStorage.getItem('wordchain_player_color') || CURATED_COLORS[0],
+    title: localStorage.getItem('wordchain_player_title') || 'Wordsmith',
+    cardPattern: (CARD_PATTERNS as readonly string[]).includes(savedPattern || '')
+      ? (savedPattern as CardPattern)
+      : 'stripes',
+    avatarFrame: (AVATAR_FRAMES as readonly string[]).includes(savedFrame || '')
+      ? (savedFrame as AvatarFrame)
+      : 'rounded'
+  };
+}
 
 export const Home: React.FC<HomeProps> = ({
   onCreateRoom,
   onJoinRoom,
   onStartPassAndPlay,
   onOpenRules,
-  initialRoomCode = ''
+  initialRoomCode = '',
+  serverError = null
 }) => {
-  const [playerName, setPlayerName] = useState(() => localStorage.getItem('wordchain_player_name') || '');
-  const [selectedAvatar, setSelectedAvatar] = useState(AVATARS[0]);
-  const [selectedColor, setSelectedColor] = useState(CURATED_PALETTE[0]);
+  const [profile, setProfile] = useState<PlayerCardProfile>(loadSavedProfile);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
-  const [mode, setMode] = useState<'main' | 'create' | 'join'>('main');
+  const [showJoinForm, setShowJoinForm] = useState(Boolean(initialRoomCode));
+  const [nameWarning, setNameWarning] = useState(false);
 
   useEffect(() => {
     if (initialRoomCode) {
       setRoomCode(initialRoomCode);
-      setMode('join');
+      setShowJoinForm(true);
     }
   }, [initialRoomCode]);
 
-  const savePlayerProfile = () => {
-    if (playerName.trim()) {
-      localStorage.setItem('wordchain_player_name', playerName.trim());
-    }
+  const updateProfile = (patch: Partial<PlayerCardProfile>) => {
+    setProfile((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.name !== undefined && patch.name.trim()) setNameWarning(false);
+      return next;
+    });
   };
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!playerName.trim()) return;
-    savePlayerProfile();
+  const savePlayerProfile = (p: PlayerCardProfile) => {
+    if (p.name.trim()) localStorage.setItem('wordchain_player_name', p.name.trim());
+    localStorage.setItem('wordchain_player_avatar', p.avatar);
+    localStorage.setItem('wordchain_player_color', p.color);
+    localStorage.setItem('wordchain_player_title', p.title.trim());
+    localStorage.setItem('wordchain_player_pattern', p.cardPattern);
+    localStorage.setItem('wordchain_player_frame', p.avatarFrame);
+  };
+
+  const handleHostClick = () => {
+    if (!profile.name.trim()) {
+      setNameWarning(true);
+      document.getElementById('home-player-name')?.focus();
+      return;
+    }
+    setNameWarning(false);
+    const cleaned = { ...profile, name: profile.name.trim(), title: profile.title.trim() };
+    savePlayerProfile(cleaned);
     sounds.playChime();
-    onCreateRoom(playerName.trim(), selectedAvatar, selectedColor);
+    onCreateRoom(cleaned);
   };
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!playerName.trim() || !roomCode.trim()) return;
-    savePlayerProfile();
+    if (!profile.name.trim()) {
+      setNameWarning(true);
+      document.getElementById('home-player-name')?.focus();
+      return;
+    }
+    if (!roomCode.trim()) return;
+    setNameWarning(false);
+    const cleaned = { ...profile, name: profile.name.trim(), title: profile.title.trim() };
+    savePlayerProfile(cleaned);
     sounds.playChime();
-    onJoinRoom(roomCode.trim(), playerName.trim(), selectedAvatar, selectedColor);
+    onJoinRoom(roomCode.trim(), cleaned);
   };
 
   return (
-    <div className="w-full max-w-xl mx-auto py-4 sm:py-8 space-y-6 sm:space-y-8 animate-fade-in">
-      {/* Editorial Masthead & Brand Statement */}
-      <div className="text-center space-y-2.5 sm:space-y-3">
-        <div className="inline-flex items-center space-x-2 px-3.5 py-1 rounded-full bg-moss-tint border border-moss/30 text-darkgreen text-[11px] font-bold tracking-widest uppercase shadow-warm-xs">
-          <Sparkles className="w-3.5 h-3.5 text-moss-dark" />
-          <span>The Real-Time Lexicon Duel</span>
+    <div className="w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(340px,1fr)] gap-6 lg:gap-10 items-start animate-fade-in">
+      {/* Left: Offer, Visual Tile Example, and Mode Actions */}
+      <section className="space-y-6">
+        <div className="space-y-3">
+          <h1 className="ts-title text-3xl sm:text-5xl text-ink leading-[1.1]">
+            Link words fast. Burn whole word families.
+          </h1>
+          <p className="text-base text-ink-muted max-w-xl leading-relaxed">
+            Play real-time word chains for 2 to {MAX_PLAYERS} players. Every word starts with the last letter of the previous play, and every verb or plural locks its full family for the rest of the match.
+          </p>
         </div>
 
-        <h1 className="text-4xl sm:text-5xl font-serif font-black tracking-tight text-darkgreen">
-          Word<span className="italic text-midnight font-normal font-serif">Chain</span>
-        </h1>
+        {/* Interactive Live Tabletop Demo Visualizer */}
+        <LandingDemoVisualizer />
 
-        <p className="text-xs sm:text-sm text-darkgreen/80 max-w-md mx-auto leading-relaxed">
-          Inscribe words linked by terminal letters. <span className="font-semibold text-rosy-burn">Beware the Verb-Burn:</span> play any verb, and its entire grammatical family is permanently poisoned.
-        </p>
-      </div>
-
-      {/* The Contender Passport / Profile Slate */}
-      <div className="bg-beige-card border border-darkgreen/15 rounded-3xl p-5 sm:p-6 shadow-warm-md space-y-4 transition-all">
-        <div className="flex items-center justify-between border-b border-darkgreen/10 pb-3">
-          <div className="flex items-center space-x-2">
-            <Shield className="w-4 h-4 text-midnight" />
-            <span className="text-xs font-black uppercase tracking-widest text-darkgreen/70">
-              Contender Passport
-            </span>
+        {serverError && (
+          <div className="p-3.5 bg-vermilion-tint border border-vermilion/40 rounded-xl text-vermilion-dark text-sm flex items-center gap-2.5 animate-shake">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{serverError}</span>
           </div>
-          <span className="text-[11px] font-mono font-semibold text-moss-dark">
-            Profile Settings
-          </span>
-        </div>
+        )}
 
-        {/* Avatar Strip */}
-        <div className="space-y-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-darkgreen/60 block">
-            Select Seal Avatar
-          </span>
-          <div className="flex items-center space-x-2 overflow-x-auto pb-1.5 scrollbar-none">
-            {AVATARS.map((av) => (
+        {/* Primary Play Actions */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleHostClick}
+              className="ts-button px-5 py-3 text-base"
+            >
+              <Users className="w-4 h-4" />
+              <span>Host online match</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowJoinForm((prev) => !prev)}
+              aria-expanded={showJoinForm}
+              className="min-h-[2.75rem] px-4 py-2.5 rounded-xl glass-pill text-ink font-medium text-base inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal"
+            >
+              <KeyRound className="w-4 h-4 text-teal-text" />
+              <span>Join room</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                savePlayerProfile(profile);
+                onStartPassAndPlay();
+              }}
+              className="min-h-[2.75rem] px-4 py-2.5 rounded-xl glass-pill text-ink font-medium text-base inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal"
+            >
+              <Smartphone className="w-4 h-4 text-felt" />
+              <span>Pass &amp; Play</span>
+            </button>
+          </div>
+
+          {showJoinForm && (
+            <form
+              onSubmit={handleJoinSubmit}
+              className="glass-panel rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-end gap-3 animate-fade-in"
+            >
+              <div className="flex-1 space-y-1.5">
+                <label htmlFor="join-room-code" className="text-sm font-medium text-ink block">
+                  Room code
+                </label>
+                <input
+                  id="join-room-code"
+                  type="text"
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                  placeholder="WORD-XXXX"
+                  maxLength={9}
+                  autoFocus
+                  className="w-full px-3.5 py-2.5 bg-board border border-line rounded-xl text-ink font-mono font-bold text-base tracking-widest uppercase placeholder:text-ink-muted/50 focus:outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
+                />
+              </div>
               <button
-                key={av}
-                type="button"
-                onClick={() => setSelectedAvatar(av)}
-                className={`w-11 h-11 rounded-2xl text-xl flex items-center justify-center shrink-0 border transition-all ${
-                  selectedAvatar === av
-                    ? 'bg-beige-dark border-midnight scale-110 shadow-warm ring-2 ring-midnight/30'
-                    : 'bg-beige/60 border-darkgreen/10 hover:border-darkgreen/30 hover:bg-beige'
-                }`}
+                type="submit"
+                disabled={!roomCode.trim()}
+                className="ts-button px-5 py-2.5 text-sm sm:text-base shrink-0"
               >
-                {av}
+                Enter room
               </button>
-            ))}
-          </div>
-        </div>
+            </form>
+          )}
 
-        {/* Player Name Input */}
-        <div className="space-y-1.5">
-          <label className="text-[10px] font-bold uppercase tracking-wider text-darkgreen/60 block">
-            Contender Name
-          </label>
-          <input
-            type="text"
-            value={playerName}
-            onChange={(e) => setPlayerName(e.target.value)}
-            placeholder="Inscribe your nickname..."
-            maxLength={18}
-            className="w-full px-4 py-3 bg-beige/80 border border-darkgreen/20 rounded-2xl text-darkgreen font-bold text-sm sm:text-base placeholder:text-darkgreen/40 focus:outline-none focus:border-midnight focus:ring-2 focus:ring-midnight/20 transition-all shadow-inner-warm"
-          />
-        </div>
-
-        {/* Palette Swatch Picker */}
-        <div className="flex items-center justify-between pt-1">
-          <span className="text-xs font-semibold text-darkgreen/70">Insignia Hue:</span>
-          <div className="flex items-center space-x-2">
-            {CURATED_PALETTE.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setSelectedColor(c)}
-                className={`w-6 h-6 rounded-full transition-transform border border-darkgreen/20 ${
-                  selectedColor === c
-                    ? 'scale-125 ring-2 ring-darkgreen ring-offset-2 ring-offset-beige-card shadow-warm-xs'
-                    : 'opacity-70 hover:opacity-100'
-                }`}
-                style={{ backgroundColor: c }}
-                title={c}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Mode Selection Grid / Bespoke Cards */}
-      {mode === 'main' && (
-        <div className="space-y-3.5">
-          {/* Primary Action: Host Duel */}
-          <button
-            onClick={() => setMode('create')}
-            disabled={!playerName.trim()}
-            className="w-full p-5 rounded-3xl bg-midnight hover:bg-midnight-hover border border-midnight-dark text-beige shadow-warm-lg hover:shadow-warm-xl transition-all transform active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-between group text-left"
-          >
-            <div className="flex items-center space-x-4">
-              <div className="w-12 h-12 rounded-2xl bg-midnight-dark/60 border border-beige/20 flex items-center justify-center text-beige">
-                <Users className="w-6 h-6 text-moss-light" />
-              </div>
-              <div>
-                <span className="block font-serif text-lg font-bold tracking-tight text-beige">
-                  Host an Online Match
-                </span>
-                <span className="text-xs text-beige/80 font-normal">
-                  Create a parlor room & invite friends across devices
-                </span>
-              </div>
-            </div>
-            <div className="w-9 h-9 rounded-full bg-beige/15 flex items-center justify-center group-hover:translate-x-1 transition-transform">
-              <ArrowRight className="w-4 h-4 text-beige" />
-            </div>
-          </button>
-
-          {/* Secondary Actions: Two-Column Bespoke Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Join Match */}
-            <button
-              onClick={() => setMode('join')}
-              disabled={!playerName.trim()}
-              className="p-4 rounded-3xl bg-beige-card hover:bg-beige-light border border-darkgreen/15 text-darkgreen shadow-warm-sm hover:shadow-warm transition-all transform active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed flex flex-col justify-between text-left space-y-3"
-            >
-              <div className="flex items-center justify-between w-full">
-                <div className="p-2.5 rounded-xl bg-midnight-tint border border-midnight/20 text-midnight">
-                  <KeyRound className="w-4 h-4" />
-                </div>
-                <ArrowRight className="w-4 h-4 text-darkgreen/40" />
-              </div>
-              <div>
-                <span className="block font-bold text-sm text-darkgreen">
-                  Enter Room Code
-                </span>
-                <span className="text-[11px] text-darkgreen/65 font-medium">
-                  Join a friend's established match
-                </span>
-              </div>
-            </button>
-
-            {/* Pass and Play */}
-            <button
-              onClick={onStartPassAndPlay}
-              className="p-4 rounded-3xl bg-beige-card hover:bg-beige-light border border-darkgreen/15 text-darkgreen shadow-warm-sm hover:shadow-warm transition-all transform active:scale-[0.99] flex flex-col justify-between text-left space-y-3"
-            >
-              <div className="flex items-center justify-between w-full">
-                <div className="p-2.5 rounded-xl bg-moss-tint border border-moss/20 text-moss-dark">
-                  <Smartphone className="w-4 h-4" />
-                </div>
-                <ArrowRight className="w-4 h-4 text-darkgreen/40" />
-              </div>
-              <div>
-                <span className="block font-bold text-sm text-darkgreen">
-                  Pass & Play (1 Device)
-                </span>
-                <span className="text-[11px] text-darkgreen/65 font-medium">
-                  Pass this phone or laptop around
-                </span>
-              </div>
-            </button>
-          </div>
-
-          {/* Codex of Rules CTA Banner */}
-          <button
-            onClick={onOpenRules}
-            className="w-full py-3.5 px-4 rounded-2xl bg-beige/60 hover:bg-beige-dark/70 border border-darkgreen/15 text-xs font-bold text-darkgreen/80 hover:text-darkgreen transition-all flex items-center justify-center space-x-2 shadow-warm-xs"
-          >
-            <Compass className="w-4 h-4 text-midnight" />
-            <span>Consult the WordChain Codex & Verb-Burn Rules</span>
-          </button>
-        </div>
-      )}
-
-      {/* Host Room Form Drawer */}
-      {mode === 'create' && (
-        <form onSubmit={handleCreateSubmit} className="space-y-4 bg-beige-card border border-darkgreen/20 p-6 rounded-3xl shadow-warm-lg animate-fade-in">
-          <div className="flex items-center space-x-3 pb-2 border-b border-darkgreen/10">
-            <div className="p-2 rounded-xl bg-midnight text-beige">
-              <Users className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-serif text-lg font-bold text-darkgreen">
-                Create Online Match
-              </h3>
-              <p className="text-xs text-darkgreen/70">
-                You will receive a room code and instant invite link.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex space-x-3 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-sm text-ink-muted">
+            <span>Host rooms with custom match clocks (5 min, 10 min, or any limit) and fair speed-balanced scoring.</span>
             <button
               type="button"
-              onClick={() => setMode('main')}
-              className="flex-1 py-3 px-4 rounded-2xl bg-beige hover:bg-beige-dark border border-darkgreen/20 text-darkgreen font-bold text-xs uppercase tracking-wider transition-all"
+              onClick={onOpenRules}
+              className="min-h-[44px] py-2 text-teal-text font-medium underline underline-offset-2 hover:opacity-85 inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal rounded"
             >
-              Back
-            </button>
-            <button
-              type="submit"
-              disabled={!playerName.trim()}
-              className="flex-1 py-3 px-4 rounded-2xl bg-midnight hover:bg-midnight-hover font-bold text-beige text-xs uppercase tracking-wider transition-all shadow-warm-md active:scale-95 disabled:opacity-40"
-            >
-              Open Parlor Lobby
+              Read scoring &amp; rules
             </button>
           </div>
-        </form>
-      )}
-
-      {/* Join Room Form Drawer */}
-      {mode === 'join' && (
-        <form onSubmit={handleJoinSubmit} className="space-y-4 bg-beige-card border border-darkgreen/20 p-6 rounded-3xl shadow-warm-lg animate-fade-in">
-          <div className="flex items-center space-x-3 pb-2 border-b border-darkgreen/10">
-            <div className="p-2 rounded-xl bg-moss text-beige">
-              <KeyRound className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-serif text-lg font-bold text-darkgreen">
-                Join Active Match
-              </h3>
-              <p className="text-xs text-darkgreen/70">
-                Enter the room code shared by the match host.
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[10px] font-bold uppercase tracking-widest text-darkgreen/70 block">
-              Room Code
-            </label>
-            <input
-              type="text"
-              value={roomCode}
-              onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
-              placeholder="WORD-XXXX"
-              className="w-full px-4 py-3.5 bg-beige/80 border border-darkgreen/20 rounded-2xl text-darkgreen font-mono font-black placeholder:text-darkgreen/35 focus:outline-none focus:border-midnight focus:ring-2 focus:ring-midnight/20 transition-all uppercase tracking-widest text-center text-xl shadow-inner-warm"
-              autoFocus
-            />
-          </div>
-
-          <div className="flex space-x-3 pt-2">
-            <button
-              type="button"
-              onClick={() => setMode('main')}
-              className="flex-1 py-3 px-4 rounded-2xl bg-beige hover:bg-beige-dark border border-darkgreen/20 text-darkgreen font-bold text-xs uppercase tracking-wider transition-all"
-            >
-              Back
-            </button>
-            <button
-              type="submit"
-              disabled={!playerName.trim() || !roomCode.trim()}
-              className="flex-1 py-3 px-4 rounded-2xl bg-midnight hover:bg-midnight-hover font-bold text-beige text-xs uppercase tracking-wider transition-all shadow-warm-md active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Enter Room
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Editorial Verb-Burn Quick Tactical Highlight */}
-      <div className="p-4 rounded-2xl bg-rosy-tint border border-rosy/40 text-xs text-darkgreen flex items-start space-x-3 shadow-warm-xs">
-        <div className="p-1 rounded-lg bg-rosy/20 text-rosy-dark shrink-0 mt-0.5">
-          <Flame className="w-4 h-4 text-rosy-burn" />
         </div>
-        <p className="leading-relaxed">
-          <strong className="text-rosy-burn font-bold">Linguistic Strategy Note:</strong> Conjugations matter. Inscribing <em>"ran"</em> poisons both <em>"run"</em> and <em>"running"</em> for all contenders.
-        </p>
-      </div>
+      </section>
+
+      {/* Right: Collectible Personalizable Player Card Studio */}
+      <aside className="glass-panel rounded-2xl p-4 sm:p-5">
+        <PlayerCardEditor
+          profile={profile}
+          onChange={updateProfile}
+          showNameInput={true}
+          nameWarning={nameWarning}
+        />
+      </aside>
     </div>
   );
 };

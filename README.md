@@ -8,12 +8,15 @@ The demo runs on a personal server and may occasionally be slow or unavailable.
 
 ## Features
 
-- Online rooms for up to eight players, shareable invitations, ready checks, and host settings.
-- Pass & Play for two to eight people using one device.
-- Server-side word-list validation, WordNet definitions when available, and heuristic verb-family detection.
-- Timed or unlimited turns; three-strikes, sudden-death, and casual modes.
-- Export and import JSON match files to carry forward the word chain and burned words into a new match. Player scores and identities are not restored.
-- Browser-generated sound effects and a responsive interface.
+- Online rooms for up to 16 players, shareable invitations, ready checks, 25-second reconnect grace period, and configurable host settings.
+- Pass & Play for 2 to 16 players on one device.
+- Personalizable player cards with 64 sculpted emojis (4 families), 32 vector crests (4 families), custom monograms, custom hex colors, 6 banner patterns, 5 token frames, and custom titles.
+- Server-side word validation (292k+ words including WordNet and modern terms), WordNet definitions, and bidirectional verb, plural, and comparative/superlative word-family burn detection.
+- Total match time limit mode (presets or any custom duration in minutes) with a fair **Final Round** so every player finishes equal rounds when the clock expires.
+- Fair speed-balanced scoring (diminishing length curve, Blitz/Swift/Steady speed bonuses, anti-stall penalty, hard-start rescues, rare letters, trap endings, and combo streaks) with live score breakdowns and post-match awards/podium.
+- Majority-vote early match ending with clean timer pause/resume, configurable majority thresholds (`>50%`, `⅔`, `Unanimous`), per-player vote limits, and optional host override.
+- Export and import JSON match files to carry forward the word chain and burned words into a new match.
+- Browser-generated streak-scaled sound effects, light/dark themes, and a responsive Liquid Glass interface.
 
 **Pass & Play still needs the backend** for dictionary requests. Dictionaries are bundled with the server; an external dictionary service is not required. You can run a built copy on a local machine or LAN without internet, but this is not an offline PWA. Optional Google Fonts fall back to system fonts when unavailable.
 
@@ -42,7 +45,7 @@ Open http://localhost:3001. One Node process serves the built frontend, HTTP API
 
 ## Playing
 
-Create a room, share its code (for example WORD-AB23) or invitation URL (?room=WORD-AB23), and have the other players join and mark themselves ready. The host chooses the timer and game mode. Alternatively, choose Pass & Play and enter two to eight names.
+Create a room, share its code (for example WORD-AB23) or invitation URL (?room=WORD-AB23), and have the other players join and mark themselves ready. The host chooses the total match time limit, turn timer, elimination mode, minimum word length, strike limit, and end-match voting rules. Alternatively, choose Pass & Play and configure 2 to 16 players.
 
 Valid words must meet the minimum length, appear in the bundled English word list, start with the required letter, and avoid previously burned words or verb families. Not every accepted word has a WordNet definition, and verb classification can be imperfect.
 

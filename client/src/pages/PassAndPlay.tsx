@@ -1,49 +1,113 @@
-import React, { useState, useEffect } from 'react';
-import { Player, RoomState, WordEntry, Violation, ExportedGameData } from '@dict-game/shared';
-import { Plus, Trash2, Play, Users, RotateCcw, Upload, AlertCircle, Smartphone, Shield } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  ALL_AVATARS,
+  AVATAR_FRAMES,
+  CARD_PATTERNS,
+  CURATED_COLORS,
+  MAX_PLAYERS,
+  PLAYER_TITLES,
+  GameSettings,
+  Player,
+  RoomState,
+  ExportedGameData,
+  WordVerificationResult,
+  CardPattern,
+  AvatarFrame,
+  createInitialRoomState,
+  checkPrelimWordSubmission,
+  checkBurnedWordFamilies,
+  applyAcceptedWordToRoom,
+  applyViolationToRoom,
+  applyTimeoutToRoom,
+  triggerFinalRoundOnClockExpiry,
+  applyMatchEndedManuallyToRoom
+} from '@dict-game/shared';
+import { Plus, Trash2, Play, Upload, AlertCircle, Users } from 'lucide-react';
 import { GameBoard } from '../components/GameBoard.js';
 import { GameOverModal } from '../components/GameOverModal.js';
 import { Header } from '../components/Header.js';
+import { PlayerAvatar } from '../components/PlayerAvatar.js';
+import { PlayerCardEditor } from '../components/PlayerCardEditor.js';
+import { MatchRulesForm } from '../components/MatchRulesForm.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { sounds } from '../utils/audio.js';
 import { parseGameFile } from '../utils/gameStorage.js';
 
 interface PassAndPlayProps {
   onBackToHome: () => void;
   onOpenRules: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: (event?: React.MouseEvent) => void;
 }
 
-const DEFAULT_AVATARS = ['🦊', '🦉', '🦁', '🐸', '🐼', '🐯', '🐙', '⚡'];
-const DEFAULT_COLORS = ['#105666', '#839958', '#D3968C', '#0A3323', '#B86B52', '#466365', '#C29548', '#6D597A'];
-const STARTING_LETTERS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'k', 'l', 'm', 'n', 'o', 'p', 'r', 's', 't', 'u', 'w'];
+interface LocalContenderDraft {
+  name: string;
+  avatar: string;
+  color: string;
+  title: string;
+  cardPattern: CardPattern;
+  avatarFrame: AvatarFrame;
+}
 
-export const PassAndPlay: React.FC<PassAndPlayProps> = ({ onBackToHome, onOpenRules }) => {
+function makeDefaultContender(idx: number): LocalContenderDraft {
+  return {
+    name: `Player ${idx + 1}`,
+    avatar: ALL_AVATARS[idx % ALL_AVATARS.length],
+    color: CURATED_COLORS[idx % CURATED_COLORS.length],
+    title: PLAYER_TITLES[idx % PLAYER_TITLES.length],
+    cardPattern: CARD_PATTERNS[(idx + 1) % CARD_PATTERNS.length],
+    avatarFrame: AVATAR_FRAMES[idx % AVATAR_FRAMES.length]
+  };
+}
+
+export const PassAndPlay: React.FC<PassAndPlayProps> = ({
+  onBackToHome,
+  onOpenRules,
+  theme,
+  onToggleTheme
+}) => {
   const [inGame, setInGame] = useState(false);
-  const [playerNames, setPlayerNames] = useState<string[]>(['Contender 1', 'Contender 2']);
-  const [turnTimerSetting, setTurnTimerSetting] = useState(15);
-  const [gameModeSetting, setGameModeSetting] = useState<'strikes' | 'sudden_death' | 'casual'>('strikes');
-  
-  // Game state
+  const [contenders, setContenders] = useState<LocalContenderDraft[]>([
+    makeDefaultContender(0),
+    makeDefaultContender(1)
+  ]);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [settings, setSettings] = useState<GameSettings>({
+    turnTimeLimit: 15,
+    matchTimeLimit: 0,
+    gameMode: 'strikes',
+    maxStrikes: 3,
+    minWordLength: 3,
+    endVoteMajority: 'simple',
+    hostCanForceEnd: true,
+    allowPlayerEndVotes: true,
+    playerEndVoteLimit: 1
+  });
+
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [importedGame, setImportedGame] = useState<ExportedGameData | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'leave' | 'end_match' | null>(null);
+  const submittingRef = useRef(false);
+  const pausedByModalRef = useRef(false);
+  pausedByModalRef.current = confirmAction !== null;
 
   const handleAddPlayer = () => {
-    if (playerNames.length < 8) {
-      setPlayerNames([...playerNames, `Contender ${playerNames.length + 1}`]);
+    if (contenders.length < MAX_PLAYERS) {
+      setContenders((prev) => [...prev, makeDefaultContender(prev.length)]);
     }
   };
 
   const handleRemovePlayer = (idx: number) => {
-    if (playerNames.length > 2) {
-      setPlayerNames(playerNames.filter((_, i) => i !== idx));
+    if (contenders.length > 2) {
+      setContenders((prev) => prev.filter((_, i) => i !== idx));
+      if (editingIndex === idx) setEditingIndex(null);
     }
   };
 
-  const handleNameChange = (idx: number, name: string) => {
-    const updated = [...playerNames];
-    updated[idx] = name;
-    setPlayerNames(updated);
+  const updateContender = (idx: number, patch: Partial<LocalContenderDraft>) => {
+    setContenders((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
   };
 
   const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -58,7 +122,7 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({ onBackToHome, onOpenRu
       setImportedGame(data);
       sounds.playChime();
     } catch (err: any) {
-      setImportError(err.message || 'Failed to import match file');
+      setImportError(err.message || 'Could not import match file');
       sounds.playError();
     } finally {
       setIsImporting(false);
@@ -72,603 +136,437 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({ onBackToHome, onOpenRu
   };
 
   const startMatch = () => {
-    const players: Player[] = playerNames.map((name, i) => ({
+    const players: Player[] = contenders.map((c, i) => ({
       id: `local-player-${i}`,
-      name: name.trim() || `Contender ${i + 1}`,
-      avatar: DEFAULT_AVATARS[i % DEFAULT_AVATARS.length],
-      color: DEFAULT_COLORS[i % DEFAULT_COLORS.length],
+      name: c.name.trim() || `Player ${i + 1}`,
+      avatar: c.avatar,
+      color: c.color,
+      title: c.title.trim() || undefined,
+      cardPattern: c.cardPattern,
+      avatarFrame: c.avatarFrame,
       isHost: i === 0,
       isReady: true,
       isConnected: true,
       strikes: 0,
       isEliminated: false,
       score: 0,
-      wordsPlayedCount: 0
+      wordsPlayedCount: 0,
+      streak: 0,
+      bestStreak: 0,
+      totalResponseMs: 0
     }));
 
-    const initialLetter =
-      importedGame?.lastLetter ||
-      STARTING_LETTERS[Math.floor(Math.random() * STARTING_LETTERS.length)];
+    const state = createInitialRoomState(
+      'LOCAL-MATCH',
+      players[0],
+      settings,
+      importedGame || undefined
+    );
 
-    const importedBurnedWords: Record<string, any> = {};
-    if (importedGame?.burnedWords) {
-      for (const [w, rec] of Object.entries(importedGame.burnedWords)) {
-        importedBurnedWords[w] = { ...rec, isImported: true };
-      }
-    }
-
-    const importedBurnedVerbs: Record<string, any> = {};
-    if (importedGame?.burnedVerbRoots) {
-      for (const [v, rec] of Object.entries(importedGame.burnedVerbRoots)) {
-        importedBurnedVerbs[v] = { ...rec, isImported: true };
-      }
-    }
-
-    const importedChain = (importedGame?.chain || []).map((c) => ({
-      ...c,
-      isImported: true
-    }));
-
-    const state: RoomState = {
-      code: 'LOCAL-MATCH',
-      status: 'playing',
-      settings: {
-        turnTimeLimit: turnTimerSetting,
-        gameMode: gameModeSetting,
-        maxStrikes: 3,
-        minWordLength: 3
-      },
-      hostId: players[0].id,
-      players,
-      currentTurnIndex: 0,
-      currentLetter: initialLetter,
-      turnStartTime: Date.now(),
-      timeRemaining: turnTimerSetting,
-      chain: importedChain,
-      burnedWords: importedBurnedWords,
-      burnedVerbRoots: importedBurnedVerbs,
-      recentViolation: null,
-      winner: null,
-      turnCount: 0,
-      importedMatchInfo: importedGame
-        ? {
-            totalImportedWords: Object.keys(importedBurnedWords).length,
-            lastWord: importedGame.lastWord,
-            lastLetter: importedGame.lastLetter,
-            importedAt: importedGame.exportedAt
-          }
-        : null
-    };
+    const now = Date.now();
+    state.players = players;
+    state.status = 'playing';
+    state.turnStartTime = now;
+    state.timeRemaining = settings.turnTimeLimit;
+    state.matchStartTime = now;
+    state.matchTimeRemaining = settings.matchTimeLimit;
 
     setRoomState(state);
     setInGame(true);
     sounds.playChime();
   };
 
-  // Timer interval for local game
+  // Unified 1-second timer for both match clock and turn clock
+  const hasAnyTimer =
+    Boolean(roomState) &&
+    ((roomState?.settings.turnTimeLimit ?? 0) > 0 || (roomState?.settings.matchTimeLimit ?? 0) > 0);
+
   useEffect(() => {
-    if (!inGame || !roomState || roomState.status !== 'playing' || roomState.settings.turnTimeLimit <= 0) {
+    if (!inGame || !roomState || roomState.status !== 'playing' || !hasAnyTimer) {
       return;
     }
 
     const timer = setInterval(() => {
+      if (pausedByModalRef.current) return;
       setRoomState((prev) => {
         if (!prev || prev.status !== 'playing') return prev;
 
-        const nextTime = prev.timeRemaining - 1;
-        if (nextTime <= 3 && nextTime > 0) {
+        const matchLimited = prev.settings.matchTimeLimit > 0;
+        const turnLimited = prev.settings.turnTimeLimit > 0;
+
+        let nextMatchTime = prev.matchTimeRemaining;
+        let nextTurnTime = prev.timeRemaining;
+
+        if (matchLimited && !prev.isFinalRound) {
+          nextMatchTime = Math.max(0, prev.matchTimeRemaining - 1);
+        }
+        if (turnLimited && !submittingRef.current) {
+          nextTurnTime = Math.max(0, prev.timeRemaining - 1);
+        }
+
+        const turnUrgent = turnLimited && !submittingRef.current && nextTurnTime > 0 && nextTurnTime <= 3;
+        const matchUrgent = matchLimited && !prev.isFinalRound && nextMatchTime > 0 && nextMatchTime <= 5;
+        if (turnUrgent || matchUrgent) {
           sounds.playTick(true);
-        } else if (nextTime > 0 && nextTime <= 5) {
+        } else if (turnLimited && !submittingRef.current && nextTurnTime > 0 && nextTurnTime <= 5) {
           sounds.playTick(false);
         }
 
-        if (nextTime <= 0) {
-          // Timeout violation!
-          sounds.playError();
-          const curr = prev.players[prev.currentTurnIndex];
-          const violation: Violation = {
-            type: 'TIMEOUT',
-            message: `Time expired! ${curr.name} failed to inscribe a word in time!`,
-            playerId: curr.id,
-            playerName: curr.name,
-            turnNumber: prev.turnCount + 1,
-            timestamp: Date.now()
-          };
-
-          return handleLocalViolation(prev, curr, violation);
-        }
-
-        return { ...prev, timeRemaining: nextTime };
-      });
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [inGame, roomState?.status, roomState?.currentTurnIndex]);
-
-  const handleLocalViolation = (state: RoomState, player: Player, violation: Violation): RoomState => {
-    const updatedPlayers = state.players.map((p) => {
-      if (p.id !== player.id) return p;
-      if (state.settings.gameMode === 'sudden_death') {
-        return { ...p, isEliminated: true };
-      } else if (state.settings.gameMode === 'strikes') {
-        const strikes = p.strikes + 1;
-        return { ...p, strikes, isEliminated: strikes >= state.settings.maxStrikes };
-      } else {
-        return { ...p, score: Math.max(0, p.score - 5) };
-      }
-    });
-
-    const active = updatedPlayers.filter((p) => !p.isEliminated);
-    if (active.length <= 1 && updatedPlayers.length > 1) {
-      sounds.playVictory();
-      return {
-        ...state,
-        players: updatedPlayers,
-        status: 'game_over',
-        winner: active[0] || null,
-        recentViolation: violation
-      };
-    }
-
-    // Advance turn
-    let nextIdx = (state.currentTurnIndex + 1) % updatedPlayers.length;
-    let attempts = 0;
-    while (updatedPlayers[nextIdx].isEliminated && attempts < updatedPlayers.length) {
-      nextIdx = (nextIdx + 1) % updatedPlayers.length;
-      attempts++;
-    }
-
-    return {
-      ...state,
-      players: updatedPlayers,
-      currentTurnIndex: nextIdx,
-      recentViolation: violation,
-      timeRemaining: state.settings.turnTimeLimit,
-      turnStartTime: Date.now()
-    };
-  };
-
-  const handleSubmitWord = async (rawWord: string) => {
-    if (!roomState || roomState.status !== 'playing') return;
-
-    const word = rawWord.trim().toLowerCase();
-    const curr = roomState.players[roomState.currentTurnIndex];
-    const turnCount = roomState.turnCount + 1;
-
-    // 1. Min length
-    if (word.length < roomState.settings.minWordLength) {
-      sounds.playError();
-      const violation: Violation = {
-        type: 'TOO_SHORT',
-        message: `'${word}' is too short! Minimum requirement is ${roomState.settings.minWordLength} letters.`,
-        playerId: curr.id,
-        playerName: curr.name,
-        turnNumber: turnCount,
-        timestamp: Date.now()
-      };
-      setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-      return;
-    }
-
-    // 2. Starting letter
-    const expectedLetter = roomState.currentLetter.toLowerCase();
-    if (word.charAt(0) !== expectedLetter) {
-      sounds.playError();
-      const violation: Violation = {
-        type: 'WRONG_START_LETTER',
-        message: `'${word}' starts with '${word.charAt(0).toUpperCase()}', but must start with '${expectedLetter.toUpperCase()}'!`,
-        playerId: curr.id,
-        playerName: curr.name,
-        turnNumber: turnCount,
-        timestamp: Date.now()
-      };
-      setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-      return;
-    }
-
-    // 3. Exact word already used or inflection in burnedWords?
-    if (Object.prototype.hasOwnProperty.call(roomState.burnedWords, word)) {
-      sounds.playError();
-      const orig = roomState.burnedWords[word];
-      if (orig.isFormOfRoot) {
-        const violation: Violation = {
-          type: 'VERB_FORM_BURNED',
-          message: orig.isImported
-            ? `Verb form infringement! '${word}' is an inflection of root verb '${orig.isFormOfRoot}', which was already burned in the imported dossier!`
-            : `Verb form infringement! '${word}' is an inflection of root verb '${orig.isFormOfRoot}', which was burned when ${orig.playerName} played '${orig.word}' on Turn ${orig.turn}!`,
-          offendingWord: word,
-          playerId: curr.id,
-          playerName: curr.name,
-          turnNumber: turnCount,
-          timestamp: Date.now(),
-          originalTurn: orig.turn,
-          originalPlayerName: orig.playerName,
-          originalWord: orig.word,
-          verbRoot: orig.isFormOfRoot
-        };
-        setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-        return;
-      }
-
-      const violation: Violation = {
-        type: 'DUPLICATE_WORD',
-        message: orig.isImported
-          ? `Duplicate word! '${word}' was already inscribed in the imported previous game!`
-          : `'${word}' was already used by ${orig.playerName} on Turn ${orig.turn}!`,
-        offendingWord: word,
-        playerId: curr.id,
-        playerName: curr.name,
-        turnNumber: turnCount,
-        timestamp: Date.now(),
-        originalTurn: orig.turn,
-        originalPlayerName: orig.playerName,
-        originalWord: orig.word
-      };
-      setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-      return;
-    }
-
-    // 4. Verify against backend dictionary API
-    try {
-      const res = await fetch(`/api/word/${encodeURIComponent(word)}`);
-      const data = await res.json();
-
-      if (!data.isValid) {
-        sounds.playError();
-        const violation: Violation = {
-          type: 'INVALID_DICTIONARY_WORD',
-          message: `'${word}' is not recognized in the standard English dictionary!`,
-          offendingWord: word,
-          playerId: curr.id,
-          playerName: curr.name,
-          turnNumber: turnCount,
-          timestamp: Date.now()
-        };
-        setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-        return;
-      }
-
-      // 5. Verb Form Lemmatization check
-      if (data.isVerb && data.verbRoot) {
-        const root = data.verbRoot.toLowerCase();
-        if (Object.prototype.hasOwnProperty.call(roomState.burnedVerbRoots, root)) {
-          sounds.playError();
-          const origVerb = roomState.burnedVerbRoots[root];
-          const violation: Violation = {
-            type: 'VERB_FORM_BURNED',
-            message: origVerb.isImported
-              ? `Verb form infringement! Root verb '${root}' was already burned in the imported match dossier!`
-              : `Verb form infringement! The root verb '${root}' was already burned when ${origVerb.playerName} played '${origVerb.originalWord}' on Turn ${origVerb.turn}!`,
-            offendingWord: word,
-            playerId: curr.id,
-            playerName: curr.name,
-            turnNumber: turnCount,
-            timestamp: Date.now(),
-            originalTurn: origVerb.turn,
-            originalPlayerName: origVerb.playerName,
-            originalWord: origVerb.originalWord,
-            verbRoot: root
-          };
-          setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-          return;
-        }
-
-        // Check if any conjugated form was burned
-        if (data.allVerbForms) {
-          for (const form of data.allVerbForms) {
-            if (Object.prototype.hasOwnProperty.call(roomState.burnedWords, form)) {
-              sounds.playError();
-              const orig = roomState.burnedWords[form];
-              const violation: Violation = {
-                type: 'VERB_FORM_BURNED',
-                message: orig.isImported
-                  ? `Verb form infringement! '${word}' is a form of '${root}', which was burned in the imported dossier!`
-                  : `Verb form infringement! '${word}' is a form of '${root}', which was already played as '${orig.word}' by ${orig.playerName} on Turn ${orig.turn}!`,
-                offendingWord: word,
-                playerId: curr.id,
-                playerName: curr.name,
-                turnNumber: turnCount,
-                timestamp: Date.now(),
-                originalTurn: orig.turn,
-                originalPlayerName: orig.playerName,
-                originalWord: orig.word,
-                verbRoot: root
-              };
-              setRoomState((prev) => (prev ? handleLocalViolation(prev, curr, violation) : null));
-              return;
+        // When match clock hits 0, trigger Final Round so every player gets equal turns
+        if (matchLimited && !prev.isFinalRound && nextMatchTime <= 0) {
+          const cloned = structuredClone(prev);
+          cloned.matchTimeRemaining = 0;
+          cloned.timeRemaining = nextTurnTime;
+          const finalCheck = triggerFinalRoundOnClockExpiry(cloned);
+          if (finalCheck.isGameOver) {
+            sounds.playVictory();
+            return cloned;
+          }
+          if (turnLimited && !submittingRef.current && nextTurnTime <= 0) {
+            sounds.playError();
+            const outcome = applyTimeoutToRoom(cloned);
+            if ('isGameOver' in outcome && outcome.isGameOver) {
+              sounds.playVictory();
             }
           }
+          return cloned;
         }
-      }
 
-      // Accept word!
-      sounds.playSuccess();
-      const endingLetter = word.charAt(word.length - 1).toLowerCase();
-
-      const newEntry: WordEntry = {
-        word,
-        playerId: curr.id,
-        playerName: curr.name,
-        playerColor: curr.color,
-        turnNumber: turnCount,
-        timestamp: Date.now(),
-        definition: data.definition,
-        partOfSpeech: data.partOfSpeech,
-        verbRoot: data.verbRoot,
-        isVerb: data.isVerb
-      };
-
-      setRoomState((prev) => {
-        if (!prev) return null;
-
-        const updatedBurnedWords = {
-          ...prev.burnedWords,
-          [word]: { turn: turnCount, playerId: curr.id, playerName: curr.name, word }
-        };
-
-        const updatedBurnedVerbRoots = { ...prev.burnedVerbRoots };
-        if (data.isVerb && data.verbRoot) {
-          const root = data.verbRoot.toLowerCase();
-          updatedBurnedVerbRoots[root] = {
-            turn: turnCount,
-            playerId: curr.id,
-            playerName: curr.name,
-            originalWord: word,
-            verbRoot: root
-          };
-          if (data.allVerbForms) {
-            for (const f of data.allVerbForms) {
-              if (!updatedBurnedWords[f]) {
-                updatedBurnedWords[f] = { turn: turnCount, playerId: curr.id, playerName: curr.name, word: f };
-              }
-            }
+        if (turnLimited && !submittingRef.current && nextTurnTime <= 0) {
+          sounds.playError();
+          const cloned = structuredClone(prev);
+          cloned.matchTimeRemaining = nextMatchTime;
+          const outcome = applyTimeoutToRoom(cloned);
+          if ('isGameOver' in outcome && outcome.isGameOver) {
+            sounds.playVictory();
           }
-        }
-
-        const updatedPlayers = prev.players.map((p) => {
-          if (p.id !== curr.id) return p;
-          const scoreBonus = ['x', 'z', 'q', 'j'].includes(endingLetter) ? 25 : 0;
-          return {
-            ...p,
-            score: p.score + word.length * 10 + scoreBonus,
-            wordsPlayedCount: p.wordsPlayedCount + 1
-          };
-        });
-
-        // Advance to next active player
-        let nextIdx = (prev.currentTurnIndex + 1) % updatedPlayers.length;
-        let attempts = 0;
-        while (updatedPlayers[nextIdx].isEliminated && attempts < updatedPlayers.length) {
-          nextIdx = (nextIdx + 1) % updatedPlayers.length;
-          attempts++;
+          return cloned;
         }
 
         return {
           ...prev,
-          chain: [...prev.chain, newEntry],
-          burnedWords: updatedBurnedWords,
-          burnedVerbRoots: updatedBurnedVerbRoots,
-          players: updatedPlayers,
-          currentTurnIndex: nextIdx,
-          currentLetter: endingLetter,
-          recentViolation: null,
-          turnCount,
-          timeRemaining: prev.settings.turnTimeLimit,
-          turnStartTime: Date.now()
+          timeRemaining: nextTurnTime,
+          matchTimeRemaining: nextMatchTime
         };
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [inGame, roomState?.status, hasAnyTimer]);
+
+  const handleSubmitWord = async (rawWord: string) => {
+    if (!roomState || roomState.status !== 'playing' || submittingRef.current) return;
+    submittingRef.current = true;
+    const responseTimeMs =
+      roomState.turnStartTime > 0 ? Math.max(200, Date.now() - roomState.turnStartTime) : 4000;
+
+    try {
+      const word = rawWord.trim().toLowerCase();
+      const snapshot = structuredClone(roomState);
+      const curr = snapshot.players[snapshot.currentTurnIndex];
+      const turnNumber = ++snapshot.turnCount;
+
+      const prelim = checkPrelimWordSubmission(snapshot, curr, word, turnNumber);
+      if (prelim) {
+        sounds.playError();
+        const outcome = applyViolationToRoom(snapshot, curr, prelim);
+        if (outcome.isGameOver) sounds.playVictory();
+        setRoomState(snapshot);
+        return;
+      }
+
+      const res = await fetch(
+        `/api/word/${encodeURIComponent(word)}?minLength=${encodeURIComponent(snapshot.settings.minWordLength)}`
+      );
+      if (!res.ok) {
+        sounds.playError();
+        return;
+      }
+      const data: WordVerificationResult = await res.json();
+
+      if (!data.isValid) {
+        sounds.playError();
+        const outcome = applyViolationToRoom(snapshot, curr, {
+          type: 'INVALID_DICTIONARY_WORD',
+          message: `'${word}' is not a valid English dictionary word.`,
+          offendingWord: word,
+          playerId: curr.id,
+          playerName: curr.name,
+          turnNumber,
+          timestamp: Date.now()
+        });
+        if (outcome.isGameOver) sounds.playVictory();
+        setRoomState(snapshot);
+        return;
+      }
+
+      const familyViolation = checkBurnedWordFamilies(snapshot, curr, data, turnNumber);
+      if (familyViolation) {
+        sounds.playError();
+        const outcome = applyViolationToRoom(snapshot, curr, familyViolation);
+        if (outcome.isGameOver) sounds.playVictory();
+        setRoomState(snapshot);
+        return;
+      }
+
+      const outcome = applyAcceptedWordToRoom(snapshot, curr, data, turnNumber, responseTimeMs);
+      if (outcome.isGameOver) {
+        sounds.playVictory();
+      } else {
+        sounds.playSuccess(outcome.wordEntry.scoreBreakdown?.streakCount || 1);
+      }
+      setRoomState((prev) => {
+        if (!prev || prev.status !== 'playing') return prev;
+        if (!snapshot.isFinalRound && snapshot.status === 'playing') {
+          snapshot.matchTimeRemaining = prev.matchTimeRemaining;
+        }
+        return snapshot;
       });
     } catch {
       sounds.playError();
+    } finally {
+      submittingRef.current = false;
     }
   };
 
-  const handleRestart = () => {
-    startMatch();
+  const handleEndMatchNow = () => {
+    setRoomState((prev) => {
+      if (!prev || prev.status !== 'playing') return prev;
+      const cloned = structuredClone(prev);
+      applyMatchEndedManuallyToRoom(cloned);
+      return cloned;
+    });
+    sounds.playVictory();
+  };
+
+  const handleLeaveRequest = () => {
+    if (inGame && roomState?.status === 'playing') {
+      setConfirmAction('leave');
+    } else {
+      onBackToHome();
+    }
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-beige text-darkgreen">
+    <div className="min-h-screen flex flex-col text-ink">
       <Header
-        title="Pass & Play (Single Device)"
-        onLeave={onBackToHome}
+        title="Pass & Play"
+        onLeave={handleLeaveRequest}
         onOpenRules={onOpenRules}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
       />
 
-      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 flex flex-col justify-center">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 flex flex-col">
         {!inGame ? (
-          /* Table Setup View */
-          <div className="max-w-lg mx-auto bg-beige-card border border-darkgreen/15 rounded-3xl p-6 sm:p-8 shadow-warm-lg space-y-6 animate-fade-in w-full">
-            <div className="text-center space-y-1.5">
-              <div className="inline-flex items-center space-x-1.5 px-3 py-0.5 rounded-full bg-moss-tint border border-moss/25 text-moss-dark text-[10px] font-black uppercase tracking-widest">
-                <Smartphone className="w-3 h-3 text-moss" />
-                <span>Pass & Play Parlor Table</span>
-              </div>
-              <h2 className="text-2xl font-serif font-black text-darkgreen">
-                Table Configuration
-              </h2>
-              <p className="text-xs text-darkgreen/70">
-                Register contenders around the room. On each turn, pass the device to the active player!
-              </p>
-            </div>
-
-            {/* Contenders Registration Roster */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] font-bold uppercase tracking-widest text-darkgreen/70">
-                  Contenders ({playerNames.length})
-                </label>
-                <span className="text-[10px] text-darkgreen/50">2 to 8 contenders</span>
-              </div>
-
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {playerNames.map((name, idx) => (
-                  <div key={idx} className="flex items-center space-x-2">
-                    <span className="w-9 h-9 rounded-xl bg-beige border border-darkgreen/15 flex items-center justify-center text-base shrink-0 shadow-warm-xs">
-                      {DEFAULT_AVATARS[idx % DEFAULT_AVATARS.length]}
-                    </span>
-                    <input
-                      type="text"
-                      value={name}
-                      onChange={(e) => handleNameChange(idx, e.target.value)}
-                      placeholder={`Contender ${idx + 1}`}
-                      maxLength={18}
-                      className="flex-1 bg-beige/80 border border-darkgreen/20 rounded-xl px-3.5 py-2 text-sm font-bold text-darkgreen focus:outline-none focus:border-midnight shadow-inner-warm"
-                    />
-                    {playerNames.length > 2 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePlayer(idx)}
-                        className="p-2 text-darkgreen/40 hover:text-rosy-burn hover:bg-rosy-tint rounded-xl transition-all"
-                        title="Remove contender"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+          <div className="w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(340px,1fr)] gap-6 items-start animate-fade-in">
+            {/* Left: Players Roster & Optional Saved Match */}
+            <div className="space-y-5">
+              <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-teal-text" />
+                    <h2 className="ts-title text-lg text-ink">
+                      Players ({contenders.length}/{MAX_PLAYERS})
+                    </h2>
                   </div>
-                ))}
-              </div>
+                  <span className="text-xs text-ink-muted">Click any token to customize</span>
+                </div>
 
-              {playerNames.length < 8 && (
-                <button
-                  type="button"
-                  onClick={handleAddPlayer}
-                  className="w-full py-2.5 px-3 border border-dashed border-darkgreen/25 hover:border-darkgreen/40 bg-beige/40 hover:bg-beige rounded-xl text-xs font-bold text-darkgreen/70 hover:text-darkgreen transition-all flex items-center justify-center space-x-1.5 mt-1"
-                >
-                  <Plus className="w-4 h-4 text-midnight" />
-                  <span>Add Another Contender</span>
-                </button>
-              )}
-            </div>
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {contenders.map((c, idx) => (
+                    <div key={idx} className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingIndex(editingIndex === idx ? null : idx)}
+                          aria-label={`Customize card for player ${idx + 1}`}
+                          title="Customize player card"
+                          className="rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal"
+                        >
+                          <PlayerAvatar
+                            avatar={c.avatar}
+                            name={c.name}
+                            color={c.color}
+                            frame={c.avatarFrame}
+                            size="sm"
+                          />
+                        </button>
 
-            {/* Protocol Settings */}
-            <div className="grid grid-cols-2 gap-3 pt-1 text-sm">
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-darkgreen/70 block">
-                  Turn Timer
-                </label>
-                <select
-                  value={turnTimerSetting}
-                  onChange={(e) => setTurnTimerSetting(Number(e.target.value))}
-                  className="w-full bg-beige border border-darkgreen/20 rounded-xl px-3 py-2.5 text-darkgreen font-semibold text-xs focus:outline-none focus:border-midnight shadow-inner-warm"
-                >
-                  <option value={10}>10s (Fast)</option>
-                  <option value={15}>15s (Standard)</option>
-                  <option value={20}>20s (Deliberate)</option>
-                  <option value={30}>30s (Leisurely)</option>
-                  <option value={0}>Unlimited</option>
-                </select>
-              </div>
+                        <input
+                          type="text"
+                          value={c.name}
+                          onChange={(e) => updateContender(idx, { name: e.target.value })}
+                          placeholder={`Player ${idx + 1}`}
+                          maxLength={18}
+                          aria-label={`Player ${idx + 1} name`}
+                          className="flex-1 bg-board border border-line rounded-xl px-3.5 py-2 text-sm font-semibold text-ink focus:outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
+                        />
 
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-darkgreen/70 block">
-                  Elimination Mode
-                </label>
-                <select
-                  value={gameModeSetting}
-                  onChange={(e) => setGameModeSetting(e.target.value as any)}
-                  className="w-full bg-beige border border-darkgreen/20 rounded-xl px-3 py-2.5 text-darkgreen font-semibold text-xs focus:outline-none focus:border-midnight shadow-inner-warm"
-                >
-                  <option value="strikes">3 Strikes</option>
-                  <option value="sudden_death">Sudden Death</option>
-                  <option value="casual">Casual (Points only)</option>
-                </select>
-              </div>
-            </div>
+                        {contenders.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePlayer(idx)}
+                            aria-label={`Remove player ${idx + 1}`}
+                            title="Remove player"
+                            className="p-2 text-ink-muted hover:text-vermilion-dark hover:bg-vermilion-tint rounded-lg transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
 
-            {/* Imported Dossier Section */}
-            {importedGame ? (
-              <div className="bg-rosy-tint border border-rosy/40 rounded-2xl p-3.5 flex items-start justify-between gap-3 text-left shadow-warm-xs">
-                <div className="flex items-start space-x-2.5">
-                  <div className="p-1.5 rounded-xl bg-rosy/20 text-rosy-dark mt-0.5 shrink-0">
-                    <Upload className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="flex items-center space-x-1.5">
-                      <span className="text-xs font-black uppercase tracking-wider text-rosy-burn">
-                        Continuing Match Dossier
-                      </span>
-                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-rosy/20 text-rosy-dark font-bold font-mono">
-                        {Object.keys(importedGame.burnedWords || {}).length} Words Burned
+                      {editingIndex === idx && (
+                        <div className="p-3.5 rounded-xl bg-board border border-line animate-fade-in">
+                          <PlayerCardEditor
+                            profile={c}
+                            onChange={(patch) => updateContender(idx, patch)}
+                            showNameInput={false}
+                            compact
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {contenders.length < MAX_PLAYERS && (
+                  <button
+                    type="button"
+                    onClick={handleAddPlayer}
+                    className="w-full py-2.5 px-3 border border-dashed border-line hover:border-teal bg-board hover:bg-tray rounded-xl text-sm font-medium text-ink transition-colors inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4 text-teal-text" />
+                    <span>Add player ({contenders.length}/{MAX_PLAYERS})</span>
+                  </button>
+                )}
+              </section>
+
+              {importedGame ? (
+                <div className="bg-vermilion-tint/60 border border-vermilion/35 rounded-2xl p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center flex-wrap gap-2">
+                      <span className="text-sm font-semibold text-vermilion-dark">Resuming saved match</span>
+                      <span className="text-xs font-mono text-vermilion-dark bg-surface/80 px-2 py-0.5 rounded tabular-nums">
+                        {Object.keys(importedGame.burnedWords || {}).length} burned words
                       </span>
                     </div>
-                    <p className="text-[11px] text-darkgreen/80 mt-0.5 leading-snug">
-                      Old words & verb forms remain poisoned.
+                    <p className="text-xs text-ink-muted">
+                      Past words and word families stay locked.
                       {importedGame.lastWord && (
-                        <span> Starts with letter <strong>"{importedGame.lastLetter?.toUpperCase() || ''}"</strong>.</span>
+                        <>
+                          {' '}Starts with letter <strong className="text-ink">{importedGame.lastLetter?.toUpperCase() || ''}</strong>.
+                        </>
                       )}
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={clearImportedGame}
+                    className="text-xs font-medium text-vermilion-dark px-2.5 py-1.5 rounded-lg bg-surface border border-vermilion/30 hover:bg-tray shrink-0"
+                  >
+                    Clear
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={clearImportedGame}
-                  className="text-xs text-rosy-dark hover:text-darkgreen px-2.5 py-1 rounded-lg bg-beige hover:bg-beige-dark border border-rosy/30 transition-all font-semibold shrink-0"
-                >
-                  Clear
+              ) : (
+                <div className="glass-card border-dashed rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <span className="text-sm font-medium text-ink block">Continue a previous match?</span>
+                    <span className="text-xs text-ink-muted">Import a .json export to keep past words burned.</span>
+                  </div>
+                  <label className="cursor-pointer h-9 px-3.5 bg-board hover:bg-tray text-sm font-medium text-ink border border-line rounded-lg inline-flex items-center gap-1.5 shrink-0">
+                    <Upload className="w-3.5 h-3.5 text-teal-text" />
+                    <span>{isImporting ? 'Importing...' : 'Import .json'}</span>
+                    <input
+                      type="file"
+                      accept=".json"
+                      onChange={handleFileImport}
+                      disabled={isImporting}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {importError && (
+                <div className="p-3 bg-vermilion-tint border border-vermilion/40 rounded-xl text-vermilion-dark text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{importError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Right: Match Rules & Start */}
+            <aside className="glass-panel rounded-2xl p-5 sm:p-6 space-y-6">
+              <div className="pb-3 border-b border-line">
+                <h2 className="text-base font-semibold text-ink">Match rules</h2>
+              </div>
+
+              <MatchRulesForm
+                settings={settings}
+                editable={true}
+                onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              />
+
+              <div className="pt-2 border-t border-line">
+                <button type="button" onClick={startMatch} className="ts-button w-full py-3 text-base">
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Start Pass &amp; Play</span>
                 </button>
               </div>
-            ) : (
-              <div className="bg-beige/60 border border-dashed border-darkgreen/20 rounded-2xl p-3.5 flex items-center justify-between gap-2 text-left">
-                <div className="flex items-center space-x-2.5">
-                  <Upload className="w-4 h-4 text-midnight shrink-0" />
-                  <div>
-                    <span className="text-xs font-bold text-darkgreen block">Continue Past Duel?</span>
-                    <span className="text-[11px] text-darkgreen/65">Import a .json match dossier to ban previous words.</span>
-                  </div>
-                </div>
-
-                <label className="cursor-pointer px-3 py-1.5 bg-beige hover:bg-beige-dark text-xs font-bold text-midnight border border-midnight/30 rounded-xl transition-all flex items-center space-x-1 shrink-0 shadow-warm-xs active:scale-95">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{isImporting ? 'Importing...' : 'Import .json'}</span>
-                  <input
-                    type="file"
-                    accept=".json"
-                    onChange={handleFileImport}
-                    disabled={isImporting}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            )}
-
-            {importError && (
-              <div className="p-3 bg-rosy-tint border border-rosy/50 rounded-xl text-rosy-dark text-xs flex items-center space-x-2 animate-shake">
-                <AlertCircle className="w-4 h-4 text-rosy-burn shrink-0" />
-                <span>{importError}</span>
-              </div>
-            )}
-
-            {/* Launch Match Trigger */}
-            <button
-              onClick={startMatch}
-              className="w-full py-4 px-6 rounded-3xl bg-midnight hover:bg-midnight-hover font-serif text-lg font-bold text-beige shadow-warm-lg hover:shadow-warm-xl transition-all transform active:scale-[0.99] flex items-center justify-center space-x-2.5 border border-midnight-dark"
-            >
-              <Play className="w-5 h-5 fill-current" />
-              <span>Commence Pass & Play Duel</span>
-            </button>
+            </aside>
           </div>
         ) : (
-          /* Active Local Game View */
           roomState && (
-            <div>
+            <>
               <GameBoard
                 roomState={roomState}
                 currentPlayer={roomState.players[roomState.currentTurnIndex]}
                 onSubmitWord={handleSubmitWord}
+                canEndMatch={true}
+                isPaused={confirmAction !== null}
+                onRequestEndMatch={() => setConfirmAction('end_match')}
+                isPassAndPlay
               />
 
               {roomState.status === 'game_over' && (
                 <GameOverModal
                   roomState={roomState}
                   isHost={true}
-                  onRestart={handleRestart}
+                  onRestart={startMatch}
                   onLeave={onBackToHome}
                 />
               )}
-            </div>
+            </>
           )
         )}
       </main>
+
+      <ConfirmDialog
+        isOpen={confirmAction === 'leave'}
+        title="Leave Pass & Play match?"
+        description="Your current word chain and scores will be discarded if you leave now. Are you sure?"
+        confirmLabel="Yes, leave match"
+        cancelLabel="Keep playing"
+        onConfirm={() => {
+          setConfirmAction(null);
+          onBackToHome();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmAction === 'end_match'}
+        title="End match now?"
+        description="This finishes the game immediately and shows final standings, awards, and the option to export the match. Are you sure?"
+        confirmLabel="Yes, end match"
+        cancelLabel="Keep playing"
+        onConfirm={() => {
+          setConfirmAction(null);
+          handleEndMatchNow();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 };

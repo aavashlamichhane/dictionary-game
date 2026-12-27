@@ -6,12 +6,44 @@ import {
   GameSettings,
   Violation,
   WordEntry,
+  CardPattern,
+  AvatarFrame,
+  VoteChoice,
   ServerToClientEvents,
   ClientToServerEvents
 } from '@dict-game/shared';
 import { sounds } from '../utils/audio.js';
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+
+const SESSION_KEY = 'wordchain_active_session';
+
+interface SavedSession {
+  roomCode: string;
+  playerName: string;
+  reconnectToken: string;
+}
+
+function saveSession(session: SavedSession | null) {
+  try {
+    if (!session) sessionStorage.removeItem(SESSION_KEY);
+    else sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadSession(): SavedSession | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.roomCode && parsed?.playerName && parsed?.reconnectToken) return parsed;
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
 
 export function useSocket() {
   const socketRef = useRef<TypedSocket | null>(null);
@@ -22,7 +54,6 @@ export function useSocket() {
   const [recentAcceptedWord, setRecentAcceptedWord] = useState<WordEntry | null>(null);
 
   useEffect(() => {
-    // Determine socket server URL: in Vite dev it proxies /socket.io, or points to window.location.origin
     const socket: TypedSocket = io(window.location.origin, {
       transports: ['websocket', 'polling']
     });
@@ -32,6 +63,16 @@ export function useSocket() {
     socket.on('connect', () => {
       setIsConnected(true);
       setError(null);
+
+      // Attempt seamless session restore if page refreshed or socket dropped
+      const saved = loadSession();
+      if (saved) {
+        socket.emit('room:rejoin', saved, (response) => {
+          if (!response.success) {
+            saveSession(null);
+          }
+        });
+      }
     });
 
     socket.on('disconnect', () => {
@@ -42,12 +83,18 @@ export function useSocket() {
       setCurrentPlayer(data.player);
       setRoom(data.roomState);
       setError(null);
+      if (data.reconnectToken) {
+        saveSession({
+          roomCode: data.roomState.code,
+          playerName: data.player.name,
+          reconnectToken: data.reconnectToken
+        });
+      }
       sounds.playChime();
     });
 
     socket.on('room:updated', (updatedRoom) => {
       setRoom(updatedRoom);
-      // Update currentPlayer reference if it exists
       if (socket.id) {
         const found = updatedRoom.players.find((p) => p.id === socket.id);
         if (found) setCurrentPlayer(found);
@@ -61,7 +108,7 @@ export function useSocket() {
 
     socket.on('game:word_accepted', (data) => {
       setRecentAcceptedWord(data.wordEntry);
-      sounds.playSuccess();
+      sounds.playSuccess(data.wordEntry.scoreBreakdown?.streakCount || 1);
     });
 
     socket.on('game:violation', (_violation: Violation) => {
@@ -71,9 +118,28 @@ export function useSocket() {
     socket.on('game:tick', (data) => {
       setRoom((prev) => {
         if (!prev) return null;
-        return { ...prev, timeRemaining: data.timeRemaining };
+        return {
+          ...prev,
+          timeRemaining: data.timeRemaining,
+          matchTimeRemaining:
+            typeof data.matchTimeRemaining === 'number'
+              ? data.matchTimeRemaining
+              : prev.matchTimeRemaining,
+          endMatchVote:
+            prev.endMatchVote && typeof data.voteTimeRemaining === 'number'
+              ? { ...prev.endMatchVote, timeRemaining: data.voteTimeRemaining }
+              : prev.endMatchVote
+        };
       });
-      if (data.timeRemaining <= 3 && data.timeRemaining > 0) {
+      if (typeof data.voteTimeRemaining === 'number') {
+        return;
+      }
+      const turnUrgent = data.timeRemaining > 0 && data.timeRemaining <= 3;
+      const matchUrgent =
+        typeof data.matchTimeRemaining === 'number' &&
+        data.matchTimeRemaining > 0 &&
+        data.matchTimeRemaining <= 5;
+      if (turnUrgent || matchUrgent) {
         sounds.playTick(true);
       } else if (data.timeRemaining > 0 && data.timeRemaining <= 5) {
         sounds.playTick(false);
@@ -91,14 +157,32 @@ export function useSocket() {
   }, []);
 
   const createRoom = useCallback(
-    (playerName: string, avatar: string, color: string, settings?: Partial<GameSettings>): Promise<string> => {
+    (
+      playerName: string,
+      avatar: string,
+      color: string,
+      options?: {
+        title?: string;
+        cardPattern?: CardPattern;
+        avatarFrame?: AvatarFrame;
+        settings?: Partial<GameSettings>;
+      }
+    ): Promise<string> => {
       return new Promise((resolve, reject) => {
         if (!socketRef.current) return reject(new Error('Not connected'));
         setError(null);
 
         socketRef.current.emit(
           'room:create',
-          { playerName, avatar, color, settings },
+          {
+            playerName,
+            avatar,
+            color,
+            title: options?.title,
+            cardPattern: options?.cardPattern,
+            avatarFrame: options?.avatarFrame,
+            settings: options?.settings
+          },
           (response) => {
             if (response.success && response.roomCode) {
               resolve(response.roomCode);
@@ -115,14 +199,37 @@ export function useSocket() {
   );
 
   const joinRoom = useCallback(
-    (roomCode: string, playerName: string, avatar: string, color: string): Promise<void> => {
+    (
+      roomCode: string,
+      playerName: string,
+      avatar: string,
+      color: string,
+      options?: {
+        title?: string;
+        cardPattern?: CardPattern;
+        avatarFrame?: AvatarFrame;
+      }
+    ): Promise<void> => {
       return new Promise((resolve, reject) => {
         if (!socketRef.current) return reject(new Error('Not connected'));
         setError(null);
 
+        const saved = loadSession();
+        const reconnectToken =
+          saved && saved.roomCode === roomCode.trim().toUpperCase() ? saved.reconnectToken : undefined;
+
         socketRef.current.emit(
           'room:join',
-          { roomCode, playerName, avatar, color },
+          {
+            roomCode,
+            playerName,
+            avatar,
+            color,
+            title: options?.title,
+            cardPattern: options?.cardPattern,
+            avatarFrame: options?.avatarFrame,
+            reconnectToken
+          },
           (response) => {
             if (response.success) {
               resolve();
@@ -139,6 +246,7 @@ export function useSocket() {
   );
 
   const leaveRoom = useCallback(() => {
+    saveSession(null);
     if (socketRef.current) {
       socketRef.current.emit('room:leave');
       setRoom(null);
@@ -153,6 +261,22 @@ export function useSocket() {
       socketRef.current.emit('room:update_settings', settings);
     }
   }, []);
+
+  const updateProfile = useCallback(
+    (profile: {
+      avatar?: string;
+      color?: string;
+      playerName?: string;
+      title?: string;
+      cardPattern?: CardPattern;
+      avatarFrame?: AvatarFrame;
+    }) => {
+      if (socketRef.current) {
+        socketRef.current.emit('room:update_profile', profile);
+      }
+    },
+    []
+  );
 
   const toggleReady = useCallback(() => {
     if (socketRef.current) {
@@ -169,6 +293,18 @@ export function useSocket() {
   const submitWord = useCallback((word: string) => {
     if (socketRef.current) {
       socketRef.current.emit('game:submit_word', { word });
+    }
+  }, []);
+
+  const endMatch = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.emit('game:end_match');
+    }
+  }, []);
+
+  const voteEndMatch = useCallback((vote: VoteChoice) => {
+    if (socketRef.current) {
+      socketRef.current.emit('game:vote_end_match', { vote });
     }
   }, []);
 
@@ -211,9 +347,12 @@ export function useSocket() {
     joinRoom,
     leaveRoom,
     updateSettings,
+    updateProfile,
     toggleReady,
     startGame,
     submitWord,
+    endMatch,
+    voteEndMatch,
     restartGame,
     importGame,
     clearImportedGame

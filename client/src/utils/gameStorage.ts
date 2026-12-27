@@ -15,7 +15,8 @@ export function exportGameFile(room: RoomState): void {
     lastLetter,
     chain: room.chain,
     burnedWords: room.burnedWords,
-    burnedVerbRoots: room.burnedVerbRoots
+    burnedVerbRoots: room.burnedVerbRoots,
+    burnedFormRoots: room.burnedFormRoots || {}
   };
 
   const json = JSON.stringify(exportData, null, 2);
@@ -65,7 +66,10 @@ export function parseGameFile(file: File): Promise<ExportedGameData> {
           lastLetter: parsed.lastLetter,
           chain: Array.isArray(parsed.chain) ? parsed.chain : [],
           burnedWords: parsed.burnedWords,
-          burnedVerbRoots: parsed.burnedVerbRoots
+          burnedVerbRoots: parsed.burnedVerbRoots,
+          burnedFormRoots: parsed.burnedFormRoots && typeof parsed.burnedFormRoots === 'object'
+            ? parsed.burnedFormRoots
+            : {}
         };
 
         resolve(data);

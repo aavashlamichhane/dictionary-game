@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Volume2, VolumeX, HelpCircle, ArrowLeft, Wifi, WifiOff, Feather } from 'lucide-react';
+import { Volume2, VolumeX, HelpCircle, ArrowLeft, WifiOff, Sun, Moon, Check, Copy } from 'lucide-react';
 import { sounds } from '../utils/audio.js';
 
 interface HeaderProps {
@@ -8,6 +8,8 @@ interface HeaderProps {
   onLeave?: () => void;
   onOpenRules: () => void;
   title?: string;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: (event?: React.MouseEvent) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -15,113 +17,197 @@ export const Header: React.FC<HeaderProps> = ({
   isConnected,
   onLeave,
   onOpenRules,
-  title
+  title,
+  theme = 'light',
+  onToggleTheme
 }) => {
   const [soundEnabled, setSoundEnabled] = useState(sounds.isEnabled());
+  const [copiedRoom, setCopiedRoom] = useState(false);
 
   const handleToggleSound = () => {
-    const next = sounds.toggle();
-    setSoundEnabled(next);
+    setSoundEnabled(sounds.toggle());
   };
 
+  const handleCopyRoom = () => {
+    if (!roomCode) return;
+    navigator.clipboard.writeText(roomCode);
+    setCopiedRoom(true);
+    sounds.playChime();
+    setTimeout(() => setCopiedRoom(false), 1800);
+  };
+
+  const isDark = theme === 'dark';
+
   return (
-    <header className="w-full bg-beige-card/95 backdrop-blur-md border-b border-darkgreen/15 sticky top-0 z-40 px-4 sm:px-6 py-3 shadow-warm-xs transition-colors">
-      <div className="max-w-5xl mx-auto flex items-center justify-between">
-        {/* Left: Leave / Brand Monogram */}
-        <div className="flex items-center space-x-3">
+    <header className="w-full glass-header sticky top-0 z-40 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3">
+      <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
+        {/* Brand & back control */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {onLeave && (
             <button
+              type="button"
               onClick={onLeave}
-              className="p-2 rounded-xl bg-beige hover:bg-beige-dark border border-darkgreen/15 text-darkgreen transition-all shadow-warm-xs hover:shadow-warm active:scale-95 flex items-center justify-center"
-              title="Return to Menu"
+              aria-label="Back to home"
+              className="h-9 px-2.5 rounded-xl glass-pill text-ink text-sm font-medium inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Leave</span>
             </button>
           )}
 
-          <div className="flex items-center space-x-2.5">
-            <div className="w-9 h-9 rounded-xl bg-darkgreen text-beige flex items-center justify-center shadow-warm-sm border border-darkgreen/20">
-              <Feather className="w-4 h-4 text-moss-light" />
-            </div>
-            <div>
-              <div className="flex items-baseline space-x-2">
-                <h1 className="text-xl font-serif font-black tracking-tight text-darkgreen leading-none">
-                  WordChain
-                </h1>
-                <span className="hidden sm:inline-block text-[10px] uppercase font-bold tracking-widest text-moss-muted bg-moss-tint px-1.5 py-0.5 rounded border border-moss/20">
-                  Verb-Burn
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/favicon.svg"
+              alt=""
+              width={32}
+              height={32}
+              className="w-8 h-8 rounded-lg shrink-0 shadow-board-xs transition-transform duration-300 hover:scale-105"
+              aria-hidden="true"
+            />
+            <div className="flex items-baseline gap-2 min-w-0">
+              <span className="ts-title text-base sm:text-xl text-ink leading-none truncate">
+                WordChain
+              </span>
+              {title && (
+                <span className="hidden sm:inline text-sm text-ink-muted truncate">
+                  {title}
                 </span>
-              </div>
-              <p className="text-[11px] text-darkgreen/70 font-medium tracking-wide">
-                {title || 'The Lexical Strategy Battle'}
-              </p>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Center: Vintage Stamped Room Code */}
+        {/* Center room code */}
         {roomCode && (
-          <div className="hidden sm:flex items-center space-x-2 bg-beige-dark/50 border border-darkgreen/20 px-3.5 py-1 rounded-lg shadow-inner-warm">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-darkgreen/60">
-              ROOM
-            </span>
-            <span className="font-mono text-sm font-bold text-midnight tracking-wider">
+          <button
+            type="button"
+            onClick={handleCopyRoom}
+            title="Copy room code"
+            className="flex items-center gap-2 glass-pill px-3 py-1.5 rounded-xl shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal"
+          >
+            <span className="font-mono text-sm font-bold text-ink tracking-wider">
               {roomCode}
             </span>
-          </div>
+            {copiedRoom ? (
+              <Check className="w-3.5 h-3.5 text-felt animate-score-burst" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-ink-muted" />
+            )}
+          </button>
         )}
 
-        {/* Right: Status & Tactile Actions */}
-        <div className="flex items-center space-x-2">
+        {/* Right navigation controls */}
+        <nav aria-label="Game controls" className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {isConnected !== undefined && (
             <div
-              className={`flex items-center space-x-1.5 text-xs px-2.5 py-1 rounded-lg border transition-all ${
+              className={`inline-flex items-center gap-1.5 text-sm px-2 sm:px-2.5 h-9 rounded-xl border backdrop-blur-md transition-colors ${
                 isConnected
-                  ? 'bg-moss-tint text-darkgreen border-moss/40'
-                  : 'bg-rosy-tint text-rosy-dark border-rosy/40'
+                  ? 'bg-felt-tint/75 text-felt-dark border-felt/35'
+                  : 'bg-vermilion-tint/75 text-vermilion-dark border-vermilion/35'
               }`}
-              title={isConnected ? 'Connected to live room' : 'Offline / Reconnecting'}
+              title={isConnected ? 'Connected to server' : 'Reconnecting'}
             >
               {isConnected ? (
                 <>
-                  <span className="w-2 h-2 rounded-full bg-moss animate-pulse" />
-                  <span className="text-[11px] font-bold tracking-wider hidden md:inline uppercase">
-                    Live
-                  </span>
+                  <span className="w-2 h-2 rounded-full bg-felt animate-pulse" />
+                  <span className="hidden md:inline font-medium">Live</span>
                 </>
               ) : (
                 <>
-                  <WifiOff className="w-3.5 h-3.5 text-rosy-dark" />
-                  <span className="text-[11px] font-bold tracking-wider hidden md:inline uppercase">
-                    Offline
-                  </span>
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline font-medium">Offline</span>
                 </>
               )}
             </div>
           )}
 
-          {/* Rules Modal Button */}
           <button
+            type="button"
             onClick={onOpenRules}
-            className="p-2 rounded-xl bg-beige hover:bg-beige-dark border border-darkgreen/15 text-darkgreen/80 hover:text-darkgreen transition-all shadow-warm-xs hover:shadow-warm active:scale-95"
-            title="Rules & Verb-Burn Codex"
+            className="h-9 px-3 rounded-xl glass-pill text-ink text-sm sm:text-base font-medium inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal"
           >
-            <HelpCircle className="w-4 h-4" />
+            <HelpCircle className="w-4 h-4 text-ink-muted" />
+            <span className="hidden sm:inline">Rules</span>
           </button>
 
-          {/* Audio Synthesizer Toggle */}
+          {/* Animated Liquid Glass Sun / Moon Theme Switcher */}
+          {onToggleTheme && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isDark}
+              onClick={(e) => onToggleTheme(e)}
+              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              className={`relative w-[60px] h-9 rounded-full p-1 border transition-all duration-500 overflow-hidden shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal ${
+                isDark
+                  ? 'bg-[#12262B]/85 border-white/15 shadow-[inset_0_2px_6px_rgba(0,0,0,0.45)]'
+                  : 'bg-[#F5E6C4]/85 border-ochre/30 shadow-[inset_0_2px_6px_rgba(181,122,26,0.18)]'
+              }`}
+            >
+              {/* Ambient stars (night) */}
+              <span
+                aria-hidden="true"
+                className={`absolute left-2.5 top-2 w-1 h-1 rounded-full bg-[#B5EEF6] transition-all duration-500 ${
+                  isDark ? 'opacity-90 scale-100 animate-twinkle' : 'opacity-0 scale-0'
+                }`}
+              />
+              <span
+                aria-hidden="true"
+                className={`absolute left-4 bottom-2 w-1.5 h-1.5 rounded-full bg-[#F5CF76] transition-all duration-500 ${
+                  isDark ? 'opacity-80 scale-100 animate-twinkle' : 'opacity-0 scale-0'
+                }`}
+                style={{ animationDelay: '0.8s' }}
+              />
+
+              {/* Ambient warm cloud dot (day) */}
+              <span
+                aria-hidden="true"
+                className={`absolute right-2.5 bottom-2 w-2.5 h-1.5 rounded-full bg-white/80 transition-all duration-500 ${
+                  isDark ? 'opacity-0 translate-y-2' : 'opacity-90 translate-y-0'
+                }`}
+              />
+
+              {/* Spring-gliding Liquid Glass Thumb */}
+              <span
+                aria-hidden="true"
+                className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] shadow-[0_2px_8px_rgba(0,0,0,0.28),inset_0_1px_1px_rgba(255,255,255,0.65)] ${
+                  isDark
+                    ? 'translate-x-[24px] bg-gradient-to-br from-[#2A4952] to-[#172D33] text-[#F6D57A]'
+                    : 'translate-x-0 bg-gradient-to-br from-[#FFFDF7] to-[#F7DE9C] text-[#C47C15]'
+                }`}
+              >
+                <Sun
+                  className={`w-4 h-4 absolute transition-all duration-500 ${
+                    isDark ? 'opacity-0 rotate-90 scale-50' : 'opacity-100 rotate-0 scale-100'
+                  }`}
+                  strokeWidth={2.3}
+                />
+                <Moon
+                  className={`w-3.5 h-3.5 absolute transition-all duration-500 ${
+                    isDark ? 'opacity-100 rotate-0 scale-100' : 'opacity-0 -rotate-90 scale-50'
+                  }`}
+                  strokeWidth={2.3}
+                />
+              </span>
+            </button>
+          )}
+
+          {/* Sound Toggle */}
           <button
+            type="button"
             onClick={handleToggleSound}
-            className={`p-2 rounded-xl border transition-all shadow-warm-xs hover:shadow-warm active:scale-95 ${
+            aria-label={soundEnabled ? 'Mute sound effects' : 'Unmute sound effects'}
+            title={soundEnabled ? 'Mute sound' : 'Enable sound'}
+            className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal ${
               soundEnabled
-                ? 'bg-midnight text-beige border-midnight'
-                : 'bg-beige hover:bg-beige-dark text-darkgreen/50 border-darkgreen/15'
+                ? 'bg-teal text-onaccent border-teal-dark shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_12px_rgba(10,58,67,0.3)] hover:-translate-y-0.5'
+                : 'glass-pill text-ink-muted'
             }`}
-            title={soundEnabled ? 'Mute Sound Effects' : 'Enable Sound Effects'}
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
-        </div>
+        </nav>
       </div>
     </header>
   );

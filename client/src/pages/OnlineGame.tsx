@@ -1,21 +1,27 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useSocket } from '../hooks/useSocket.js';
 import { Header } from '../components/Header.js';
 import { Lobby } from '../components/Lobby.js';
 import { GameBoard } from '../components/GameBoard.js';
 import { GameOverModal } from '../components/GameOverModal.js';
-import { AlertCircle, Loader2, Sparkles, Feather } from 'lucide-react';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { EndMatchVoteModal } from '../components/EndMatchVoteModal.js';
+import { AlertCircle, Loader2 } from 'lucide-react';
 
 interface OnlineGameProps {
   socketHook: ReturnType<typeof useSocket>;
   onLeave: () => void;
   onOpenRules: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: (event?: React.MouseEvent) => void;
 }
 
 export const OnlineGame: React.FC<OnlineGameProps> = ({
   socketHook,
   onLeave,
-  onOpenRules
+  onOpenRules,
+  theme,
+  onToggleTheme
 }) => {
   const {
     isConnected,
@@ -23,29 +29,31 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
     currentPlayer,
     error,
     updateSettings,
+    updateProfile,
     toggleReady,
     startGame,
     submitWord,
+    endMatch,
+    voteEndMatch,
     restartGame,
     importGame,
     clearImportedGame
   } = socketHook;
 
+  const [confirmAction, setConfirmAction] = useState<'leave' | 'end_match' | null>(null);
+
   if (!room || !currentPlayer) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-beige text-darkgreen animate-fade-in">
-        <div className="w-16 h-16 rounded-3xl bg-midnight text-beige flex items-center justify-center shadow-warm-md mb-4 animate-gentle-float">
-          <Feather className="w-8 h-8 text-moss-light" />
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-ink animate-fade-in">
+        <div className="flex items-center gap-2.5 text-ink text-lg font-semibold">
+          <Loader2 className="w-5 h-5 text-teal-text animate-spin" />
+          <span>Joining room...</span>
         </div>
-        <div className="flex items-center space-x-2 text-darkgreen font-serif text-lg font-bold">
-          <Loader2 className="w-5 h-5 text-midnight animate-spin" />
-          <span>Entering Parlor Room...</span>
-        </div>
-        <p className="text-xs text-darkgreen/60 mt-1 font-medium">Synchronizing lexicon state with server</p>
+        <p className="text-sm text-ink-muted mt-1">Syncing match state with server</p>
         {error && (
-          <div className="mt-6 p-4 bg-rosy-tint border border-rosy/40 rounded-2xl text-rosy-burn text-xs flex items-center space-x-2.5 shadow-warm-xs max-w-sm">
+          <div className="mt-5 p-3.5 bg-vermilion-tint border border-vermilion/40 rounded-xl text-vermilion-dark text-sm flex items-center gap-2 max-w-sm">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span className="font-semibold">{error}</span>
+            <span>{error}</span>
           </div>
         )}
       </div>
@@ -53,21 +61,47 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
   }
 
   const isHost = currentPlayer.isHost;
+  const hostForceEnd = isHost && Boolean(room.settings.hostCanForceEnd);
+  const playerVoteLimit = room.settings.playerEndVoteLimit ?? 1;
+  const myUsedVotes = room.endVoteUsageByPlayer?.[currentPlayer.id] ?? 0;
+  const canSeeEndButton =
+    isHost || (!currentPlayer.isEliminated && room.settings.allowPlayerEndVotes !== false);
+  const endMatchDisabledLabel =
+    !isHost && playerVoteLimit > 0 && myUsedVotes >= playerVoteLimit
+      ? 'Vote used'
+      : undefined;
+
+  const majorityText =
+    room.settings.endVoteMajority === 'unanimous'
+      ? 'unanimous agreement'
+      : room.settings.endVoteMajority === 'super'
+      ? 'a two-thirds (⅔) majority'
+      : 'a majority (>50%)';
+
+  const handleLeaveRequest = () => {
+    if (room.status === 'playing' || (room.status === 'lobby' && room.players.length > 1)) {
+      setConfirmAction('leave');
+    } else {
+      onLeave();
+    }
+  };
 
   return (
-    <div className="min-h-screen flex flex-col bg-beige text-darkgreen">
+    <div className="min-h-screen flex flex-col text-ink">
       <Header
         roomCode={room.code}
         isConnected={isConnected}
-        onLeave={onLeave}
+        onLeave={handleLeaveRequest}
         onOpenRules={onOpenRules}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
       />
 
-      <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 flex flex-col justify-center">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 flex flex-col">
         {error && (
-          <div className="mb-4 p-4 bg-rosy-tint border border-rosy/50 rounded-2xl text-rosy-burn text-sm flex items-center space-x-2.5 animate-shake shadow-warm-xs">
-            <AlertCircle className="w-5 h-5 text-rosy-burn shrink-0" />
-            <span className="font-semibold">{error}</span>
+          <div className="mb-4 p-3.5 bg-vermilion-tint border border-vermilion/40 rounded-xl text-vermilion-dark text-sm flex items-center gap-2.5 animate-shake">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
           </div>
         )}
 
@@ -76,6 +110,7 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
             roomState={room}
             currentPlayer={currentPlayer}
             onUpdateSettings={updateSettings}
+            onUpdateProfile={updateProfile}
             onToggleReady={toggleReady}
             onStartGame={startGame}
             onImportGame={importGame}
@@ -84,12 +119,25 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
         )}
 
         {(room.status === 'playing' || room.status === 'game_over') && (
-          <div>
+          <>
             <GameBoard
               roomState={room}
               currentPlayer={currentPlayer}
               onSubmitWord={submitWord}
+              canEndMatch={canSeeEndButton && !room.endMatchVote}
+              endMatchDisabledLabel={endMatchDisabledLabel}
+              onRequestEndMatch={() => setConfirmAction('end_match')}
             />
+
+            {room.status === 'playing' && room.endMatchVote && (
+              <EndMatchVoteModal
+                vote={room.endMatchVote}
+                players={room.players}
+                currentPlayerId={currentPlayer.id}
+                majorityMode={room.settings.endVoteMajority}
+                onVote={voteEndMatch}
+              />
+            )}
 
             {room.status === 'game_over' && (
               <GameOverModal
@@ -99,9 +147,49 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
                 onLeave={onLeave}
               />
             )}
-          </div>
+          </>
         )}
       </main>
+
+      <ConfirmDialog
+        isOpen={confirmAction === 'leave'}
+        title={room.status === 'playing' ? 'Leave active match?' : 'Leave room lobby?'}
+        description={
+          room.status === 'playing'
+            ? 'Leaving now will remove you from the ongoing match and count as a forfeit. Are you sure?'
+            : 'You will disconnect from this room lobby. Are you sure you want to leave?'
+        }
+        confirmLabel={room.status === 'playing' ? 'Yes, leave match' : 'Yes, leave room'}
+        cancelLabel="Stay"
+        onConfirm={() => {
+          setConfirmAction(null);
+          onLeave();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmAction === 'end_match'}
+        title={hostForceEnd ? 'End match immediately?' : 'Call a vote to end the match?'}
+        description={
+          hostForceEnd
+            ? 'Host override is enabled in this room. Ending now stops the match immediately without a vote and crowns the current highest scorer.'
+            : `Timers will pause while active players vote (${majorityText} needed; both players in 2-player games).${
+                !isHost && playerVoteLimit > 0
+                  ? ` You have ${Math.max(0, playerVoteLimit - myUsedVotes)} vote ${
+                      playerVoteLimit - myUsedVotes === 1 ? 'call' : 'calls'
+                    } left this game.`
+                  : ''
+              }`
+        }
+        confirmLabel={hostForceEnd ? 'Yes, end match' : 'Call vote'}
+        cancelLabel="Keep playing"
+        onConfirm={() => {
+          setConfirmAction(null);
+          endMatch();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 };

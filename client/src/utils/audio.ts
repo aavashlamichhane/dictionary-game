@@ -38,28 +38,32 @@ class SoundManager {
     return this.ctx;
   }
 
-  // Pleasant success chord
-  public playSuccess() {
+  // Pleasant success chord that pitches up with combo streak
+  public playSuccess(streak: number = 1) {
     const ctx = this.getContext();
     if (!ctx) return;
 
-    const notes = [523.25, 659.25, 783.99]; // C5, E5, G5
+    const semitoneShift = Math.min(Math.max(streak - 1, 0), 6) * 1.5;
+    const pitchFactor = Math.pow(2, semitoneShift / 12);
+    const notes = [523.25, 659.25, 783.99].map((f) => f * pitchFactor);
+    if (streak >= 3) notes.push(1046.5 * pitchFactor);
+
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
 
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.06);
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.055);
 
-      gain.gain.setValueAtTime(0, ctx.currentTime + idx * 0.06);
-      gain.gain.linearRampToValueAtTime(0.15, ctx.currentTime + idx * 0.06 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.06 + 0.25);
+      gain.gain.setValueAtTime(0, ctx.currentTime + idx * 0.055);
+      gain.gain.linearRampToValueAtTime(0.14, ctx.currentTime + idx * 0.055 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.055 + 0.24);
 
       osc.connect(gain);
       gain.connect(ctx.destination);
 
-      osc.start(ctx.currentTime + idx * 0.06);
-      osc.stop(ctx.currentTime + idx * 0.06 + 0.25);
+      osc.start(ctx.currentTime + idx * 0.055);
+      osc.stop(ctx.currentTime + idx * 0.055 + 0.24);
     });
   }
 

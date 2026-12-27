@@ -9,8 +9,8 @@ import {
   ServerToClientEvents
 } from '@dict-game/shared';
 import { RoomManager } from './roomManager.js';
-import { verifyWord } from './dictionary.js';
-import { object, text, settings as validateSettings, profile, importedGame } from './validation.js';
+import { verifyWord, getDictionarySize, isWordNetReady } from './dictionary.js';
+import { object, text, settings as validateSettings, profile, partialProfile, importedGame } from './validation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,7 +34,13 @@ const roomManager = new RoomManager(io);
 
 // REST API
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: Date.now() });
+  res.json({
+    status: 'ok',
+    timestamp: Date.now(),
+    dictionarySize: getDictionarySize(),
+    wordnetReady: isWordNetReady(),
+    activeRooms: roomManager.getRoomCount()
+  });
 });
 
 app.get('/api/rooms/:code', (req, res) => {
@@ -48,15 +54,23 @@ app.get('/api/rooms/:code', (req, res) => {
     code: room.code,
     status: room.status,
     playerCount: room.players.length,
-    hostName: room.players.find(p => p.isHost)?.name
+    hostName: room.players.find((p) => p.isHost)?.name
   });
 });
 
 app.get('/api/word/:word', async (req, res) => {
   const word = req.params.word;
-  if (word.length > 80 || !/^[a-z]+$/i.test(word)) { res.status(400).json({ error: 'Invalid word' }); return; }
-  try { res.json(await verifyWord(word)); }
-  catch { res.status(503).json({ error: 'Dictionary temporarily unavailable' }); }
+  const minLenParam = Number(req.query.minLength);
+  const minLength = Number.isInteger(minLenParam) && minLenParam >= 1 && minLenParam <= 12 ? minLenParam : 3;
+  if (word.length > 80 || !/^[a-z]+$/i.test(word)) {
+    res.status(400).json({ error: 'Invalid word' });
+    return;
+  }
+  try {
+    res.json(await verifyWord(word, minLength));
+  } catch {
+    res.status(503).json({ error: 'Dictionary temporarily unavailable' });
+  }
 });
 
 // Production client serving
@@ -74,7 +88,7 @@ app.get('*', (req, res, next) => {
 // Socket.io connections
 io.on('connection', (socket) => {
   console.log(`⚡ Client connected: ${socket.id}`);
-  const errorMessage = (err: unknown) => err instanceof Error ? err.message : 'Invalid request';
+  const errorMessage = (err: unknown) => (err instanceof Error ? err.message : 'Invalid request');
   const respond = (callback: unknown, response: any) => {
     if (typeof callback === 'function') callback(response);
     else if (!response.success) socket.emit('room:error', { message: response.error });
@@ -83,10 +97,14 @@ io.on('connection', (socket) => {
   socket.on('room:create', (payload, callback) => {
     try {
       const input = object(payload);
-      const room = roomManager.createRoom(socket, { ...profile(input), settings: validateSettings(input.settings), importedGame: input.importedGame === undefined ? undefined : importedGame(input.importedGame) });
+      const { room, reconnectToken } = roomManager.createRoom(socket, {
+        ...profile(input),
+        settings: validateSettings(input.settings),
+        importedGame: input.importedGame === undefined ? undefined : importedGame(input.importedGame)
+      });
       const host = room.players[0];
-      socket.emit('room:joined', { player: host, roomState: room });
-      respond(callback, { success: true, roomCode: room.code });
+      socket.emit('room:joined', { player: host, roomState: room, reconnectToken });
+      respond(callback, { success: true, roomCode: room.code, reconnectToken });
     } catch (err: any) {
       respond(callback, { success: false, error: err?.message || 'Failed to create room' });
     }
@@ -95,11 +113,14 @@ io.on('connection', (socket) => {
   socket.on('room:join', (payload, callback) => {
     try {
       const input = object(payload);
-      const result = roomManager.joinRoom(socket, { ...profile(input), roomCode: text(input.roomCode, 'Room code', 9) });
+      const result = roomManager.joinRoom(socket, {
+        ...profile(input),
+        roomCode: text(input.roomCode, 'Room code', 9)
+      });
       if (result.success && result.room) {
         const player = result.room.players.find((p) => p.id === socket.id)!;
-        socket.emit('room:joined', { player, roomState: result.room });
-        respond(callback, { success: true });
+        socket.emit('room:joined', { player, roomState: result.room, reconnectToken: result.reconnectToken });
+        respond(callback, { success: true, reconnectToken: result.reconnectToken });
       } else {
         respond(callback, { success: false, error: result.error || 'Failed to join room' });
       }
@@ -108,9 +129,40 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on('room:rejoin', (payload, callback) => {
+    try {
+      const input = object(payload);
+      const result = roomManager.rejoinRoom(socket, {
+        roomCode: text(input.roomCode, 'Room code', 9),
+        playerName: text(input.playerName, 'Player name', 40),
+        reconnectToken: text(input.reconnectToken, 'Reconnect token', 128)
+      });
+      if (result.success && result.room) {
+        const player = result.room.players.find((p) => p.id === socket.id)!;
+        socket.emit('room:joined', { player, roomState: result.room, reconnectToken: result.reconnectToken });
+        respond(callback, { success: true, reconnectToken: result.reconnectToken });
+      } else {
+        respond(callback, { success: false, error: result.error || 'Failed to rejoin room' });
+      }
+    } catch (err: any) {
+      respond(callback, { success: false, error: err?.message || 'Failed to rejoin room' });
+    }
+  });
+
   socket.on('room:update_settings', (settings) => {
-    try { roomManager.updateSettings(socket, validateSettings(settings)); }
-    catch (err) { socket.emit('room:error', { message: errorMessage(err) }); }
+    try {
+      roomManager.updateSettings(socket, validateSettings(settings));
+    } catch (err) {
+      socket.emit('room:error', { message: errorMessage(err) });
+    }
+  });
+
+  socket.on('room:update_profile', (updates) => {
+    try {
+      roomManager.updateProfile(socket, partialProfile(updates));
+    } catch (err) {
+      socket.emit('room:error', { message: errorMessage(err) });
+    }
   });
 
   socket.on('room:toggle_ready', () => {
@@ -137,8 +189,26 @@ io.on('connection', (socket) => {
   socket.on('game:submit_word', (payload) => {
     try {
       const word = text(object(payload).word, 'Word', 80);
-      void roomManager.submitWord(socket, word).catch(err => socket.emit('room:error', { message: errorMessage(err) }));
-    } catch (err) { socket.emit('room:error', { message: errorMessage(err) }); }
+      void roomManager
+        .submitWord(socket, word)
+        .catch((err) => socket.emit('room:error', { message: errorMessage(err) }));
+    } catch (err) {
+      socket.emit('room:error', { message: errorMessage(err) });
+    }
+  });
+
+  socket.on('game:end_match', () => {
+    roomManager.endMatch(socket);
+  });
+
+  socket.on('game:vote_end_match', (payload) => {
+    try {
+      const vote = object(payload).vote;
+      if (vote !== 'yes' && vote !== 'no') throw new Error('Invalid vote');
+      roomManager.voteEndMatch(socket, vote);
+    } catch (err) {
+      socket.emit('room:error', { message: errorMessage(err) });
+    }
   });
 
   socket.on('game:restart', () => {
@@ -146,12 +216,12 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:leave', () => {
-    roomManager.leaveRoom(socket);
+    roomManager.leaveRoom(socket, { allowGrace: false });
   });
 
   socket.on('disconnect', () => {
     console.log(`🔌 Client disconnected: ${socket.id}`);
-    roomManager.leaveRoom(socket);
+    roomManager.leaveRoom(socket, { allowGrace: true });
   });
 });
 
