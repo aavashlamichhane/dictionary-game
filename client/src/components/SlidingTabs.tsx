@@ -70,7 +70,7 @@ export function SlidingTabs<T extends string>({
       ref={containerRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`relative p-1 rounded-xl bg-tray/85 border border-line/85 shadow-[inset_0_1px_3px_rgba(0,0,0,0.12)] ${
+      className={`relative overflow-hidden p-1 rounded-xl bg-tray/85 border border-line/85 shadow-[inset_0_1px_3px_rgba(0,0,0,0.12)] ${
         fullWidth ? 'grid' : 'inline-flex items-center'
       }`}
       style={fullWidth ? { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` } : undefined}
@@ -79,7 +79,7 @@ export function SlidingTabs<T extends string>({
       {thumb.ready && thumb.width > 0 && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1 bottom-1 rounded-lg transition-all duration-350 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
+          className={`pointer-events-none absolute top-1 bottom-1 rounded-lg transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             variant === 'accent'
               ? 'bg-teal shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_3px_10px_rgba(10,58,67,0.35)]'
               : 'glass-thumb'

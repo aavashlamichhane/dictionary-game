@@ -101,8 +101,10 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
     }
   };
 
+  const isInMatch = room.status === 'playing' || room.status === 'game_over';
+
   return (
-    <div className="min-h-screen flex flex-col text-ink">
+    <div className="min-h-screen min-h-[100dvh] flex flex-col text-ink">
       <Header
         roomCode={room.code}
         isConnected={isConnected}
@@ -110,9 +112,16 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
         onOpenRules={onOpenRules}
         theme={theme}
         onToggleTheme={onToggleTheme}
+        compactMobile={isInMatch}
       />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 flex flex-col">
+      <main
+        className={`flex-1 max-w-6xl w-full mx-auto flex flex-col ${
+          isInMatch
+            ? 'px-2.5 sm:px-6 lg:px-8 py-2 sm:py-6'
+            : 'px-4 sm:px-6 lg:px-8 py-5 sm:py-6'
+        }`}
+      >
         {error && (
           <div className="mb-4 p-3.5 bg-vermilion-tint border border-vermilion/40 rounded-xl text-vermilion-dark text-sm flex items-center gap-2.5 animate-shake">
             <AlertCircle className="w-4 h-4 shrink-0" />

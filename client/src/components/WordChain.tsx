@@ -5,16 +5,17 @@ import { PlayerAvatar, hexToRgba } from './PlayerAvatar.js';
 
 interface WordChainProps {
   chain: WordEntry[];
+  hideHeader?: boolean;
 }
 
-const WordChainInner: React.FC<WordChainProps> = ({ chain }) => {
+const WordChainInner: React.FC<WordChainProps> = ({ chain, hideHeader = false }) => {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   const reversed = useMemo(() => [...chain].reverse(), [chain]);
 
   if (chain.length === 0) {
     return (
-      <div className="w-full bg-board/70 border border-dashed border-line rounded-xl p-6 text-center text-ink-muted space-y-1">
+      <div className="w-full bg-board/70 border border-dashed border-line rounded-xl p-5 sm:p-6 text-center text-ink-muted space-y-1">
         <p className="text-sm font-medium text-ink">No words played yet</p>
         <p className="text-xs">The first word starts the chain and locks its root family.</p>
       </div>
@@ -23,15 +24,17 @@ const WordChainInner: React.FC<WordChainProps> = ({ chain }) => {
 
   return (
     <div className="w-full space-y-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-ink">Word chain</h3>
-        <span className="text-xs text-ink-muted tabular-nums">
-          {chain.length} {chain.length === 1 ? 'word' : 'words'}
-        </span>
-      </div>
+      {!hideHeader && (
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-ink">Word chain</h3>
+          <span className="text-xs text-ink-muted tabular-nums">
+            {chain.length} {chain.length === 1 ? 'word' : 'words'}
+          </span>
+        </div>
+      )}
 
       <div
-        className="max-h-[360px] overflow-y-auto pr-1 will-change-scroll"
+        className="max-h-[380px] sm:max-h-[360px] overflow-y-auto pr-1 will-change-scroll"
         style={{ contain: 'content', WebkitOverflowScrolling: 'touch' }}
       >
         {reversed.map((entry, idx) => {
@@ -87,9 +90,9 @@ const WordChainInner: React.FC<WordChainProps> = ({ chain }) => {
                   type="button"
                   onClick={() => setExpandedIndex(isExpanded && !isLatest ? null : idx)}
                   aria-expanded={isExpanded}
-                  className="w-full p-3 flex items-center justify-between gap-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal rounded-xl"
+                  className="w-full p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal rounded-xl"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
                     <PlayerAvatar
                       avatar={entry.playerAvatar}
                       name={entry.playerName}
@@ -99,7 +102,7 @@ const WordChainInner: React.FC<WordChainProps> = ({ chain }) => {
 
                     <div className="min-w-0">
                       <div className="flex items-center flex-wrap gap-1.5">
-                        <span className="text-base font-mono font-bold tracking-wide text-ink">
+                        <span className="text-sm sm:text-base font-mono font-bold tracking-wide text-ink break-all">
                           <span className="text-teal-text">{firstLetter}</span>
                           <span>{middle}</span>
                           <span className="text-felt-dark underline decoration-2 underline-offset-2">

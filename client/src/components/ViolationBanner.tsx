@@ -52,23 +52,27 @@ export const ViolationBanner: React.FC<ViolationBannerProps> = ({ violation, onD
     <div
       role="alert"
       aria-live="assertive"
-      className="w-full bg-vermilion-tint border border-vermilion/45 rounded-xl p-3.5 animate-shake"
+      className="w-full bg-vermilion-tint border border-vermilion/45 rounded-xl px-3 py-2 sm:p-3.5 animate-shake"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
+      <div className="flex items-start justify-between gap-2 sm:gap-3">
+        <div className="flex items-start gap-2 sm:gap-3 min-w-0">
           <div className="mt-0.5 shrink-0">{getIcon()}</div>
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center flex-wrap gap-2">
-              <span className="text-sm font-semibold text-vermilion-dark">{getTitle()}</span>
-              <span className="text-xs text-ink-muted tabular-nums">Turn {violation.turnNumber}</span>
+          <div className="min-w-0 space-y-0.5 sm:space-y-1">
+            <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
+              <span className="text-xs sm:text-sm font-semibold text-vermilion-dark leading-tight">
+                {getTitle()}
+              </span>
+              <span className="text-[11px] sm:text-xs text-ink-muted tabular-nums">
+                Turn {violation.turnNumber}
+              </span>
             </div>
 
-            <p className="text-sm text-ink leading-snug">{violation.message}</p>
+            <p className="text-xs sm:text-sm text-ink leading-snug">{violation.message}</p>
 
             {violation.originalWord && violation.originalPlayerName && (
-              <p className="text-xs text-ink-muted pt-0.5">
-                Earlier play: <strong className="font-mono text-ink">{violation.originalWord}</strong> by{' '}
-                <strong className="text-ink">{violation.originalPlayerName}</strong> on turn {violation.originalTurn}
+              <p className="text-[11px] sm:text-xs text-ink-muted pt-0.5">
+                Earlier: <strong className="font-mono text-ink">{violation.originalWord}</strong> by{' '}
+                <strong className="text-ink">{violation.originalPlayerName}</strong> (T{violation.originalTurn})
               </p>
             )}
           </div>

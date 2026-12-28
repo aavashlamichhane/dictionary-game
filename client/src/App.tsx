@@ -72,7 +72,7 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-board text-ink font-sans selection:bg-teal selection:text-onaccent relative overflow-x-hidden">
+    <div className="min-h-screen min-h-[100dvh] flex flex-col bg-board text-ink font-sans selection:bg-teal selection:text-onaccent relative overflow-x-clip">
       {/* Pre-softened ambient radial light field (zero live GPU Gaussian blur overhead) */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden z-0" aria-hidden="true">
         <div

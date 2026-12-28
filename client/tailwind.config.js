@@ -89,6 +89,10 @@ export default {
           '0%': { opacity: '0', transform: 'translateY(18px) scale(0.95)' },
           '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
         },
+        hudDrop: {
+          '0%': { opacity: '0', transform: 'translateY(-12px) scale(0.97)' },
+          '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+        },
       },
       animation: {
         shake: 'shake 0.36s ease-in-out',
@@ -99,6 +103,7 @@ export default {
         'spin-dice': 'spinDice 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
         twinkle: 'twinkle 2.4s ease-in-out infinite',
         'podium-rise': 'podiumRise 0.5s cubic-bezier(0.22, 1, 0.36, 1) both',
+        'hud-drop': 'hudDrop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both',
       },
     },
   },

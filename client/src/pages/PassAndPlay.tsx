@@ -348,16 +348,23 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex flex-col text-ink">
+    <div className="min-h-screen min-h-[100dvh] flex flex-col text-ink">
       <Header
         title="Pass & Play"
         onLeave={handleLeaveRequest}
         onOpenRules={onOpenRules}
         theme={theme}
         onToggleTheme={onToggleTheme}
+        compactMobile={inGame}
       />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 flex flex-col">
+      <main
+        className={`flex-1 max-w-6xl w-full mx-auto flex flex-col ${
+          inGame
+            ? 'px-2.5 sm:px-6 lg:px-8 py-2 sm:py-6'
+            : 'px-4 sm:px-6 lg:px-8 py-5 sm:py-6'
+        }`}
+      >
         {!inGame ? (
           <div className="w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(340px,1fr)] gap-6 items-start animate-fade-in">
             {/* Left: Players Roster & Optional Saved Match */}
