@@ -6,6 +6,7 @@ import {
   CURATED_COLORS,
   MAX_PLAYERS,
   PLAYER_TITLES,
+  RULES_VERSION,
   GameSettings,
   Player,
   RoomState,
@@ -13,14 +14,21 @@ import {
   WordVerificationResult,
   CardPattern,
   AvatarFrame,
+  MatchLogEvent,
   createInitialRoomState,
+  createSeededRng,
+  generateMatchSeed,
   checkPrelimWordSubmission,
   checkBurnedWordFamilies,
   applyAcceptedWordToRoom,
   applyViolationToRoom,
   applyTimeoutToRoom,
+  applyPassTurnToRoom,
   triggerFinalRoundOnClockExpiry,
-  applyMatchEndedManuallyToRoom
+  applyMatchEndedManuallyToRoom,
+  anonymizeGameOverReason,
+  buildMatchLetterReport,
+  rankPlayersForStandings
 } from '@dict-game/shared';
 import { Plus, Trash2, Play, Upload, AlertCircle, Users } from 'lucide-react';
 import { GameBoard } from '../components/GameBoard.js';
@@ -60,6 +68,13 @@ function makeDefaultContender(idx: number): LocalContenderDraft {
   };
 }
 
+function makeLocalId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export const PassAndPlay: React.FC<PassAndPlayProps> = ({
   onBackToHome,
   onOpenRules,
@@ -78,6 +93,8 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
     gameMode: 'strikes',
     maxStrikes: 3,
     minWordLength: 3,
+    resetLetterAfterMissedLap: true,
+    collectTelemetry: true,
     endVoteMajority: 'simple',
     hostCanForceEnd: true,
     allowPlayerEndVotes: true,
@@ -85,13 +102,57 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
   });
 
   const [roomState, setRoomState] = useState<RoomState | null>(null);
+  const [matchLogEvents, setMatchLogEvents] = useState<MatchLogEvent[]>([]);
   const [importedGame, setImportedGame] = useState<ExportedGameData | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'leave' | 'end_match' | null>(null);
+
   const submittingRef = useRef(false);
   const pausedByModalRef = useRef(false);
-  pausedByModalRef.current = confirmAction !== null;
+  const pausedAtRef = useRef<number | null>(null);
+  const turnDeadlineRef = useRef<number | null>(null);
+  const matchDeadlineRef = useRef<number | null>(null);
+  const firstKeystrokeMsRef = useRef<number | null>(null);
+  const rngRef = useRef<() => number>(Math.random);
+  const matchEventsRef = useRef<MatchLogEvent[]>([]);
+  const matchFinalizedRef = useRef(false);
+  const lexiconVersionRef = useRef<string>('unknown');
+
+  // Fetch lexicon version from /api/health once so Pass & Play logs match server version
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.lexiconVersion) lexiconVersionRef.current = data.lexiconVersion;
+      })
+      .catch(() => {
+        // Ignore offline health probe errors
+      });
+  }, []);
+
+  // Shift deadlines and turnStartTime cleanly when confirm dialog pauses/resumes Pass & Play
+  useEffect(() => {
+    const isNowPaused = confirmAction !== null;
+    if (isNowPaused && !pausedByModalRef.current) {
+      pausedByModalRef.current = true;
+      pausedAtRef.current = Date.now();
+    } else if (!isNowPaused && pausedByModalRef.current) {
+      pausedByModalRef.current = false;
+      const pausedAt = pausedAtRef.current;
+      pausedAtRef.current = null;
+      if (pausedAt !== null) {
+        const pausedDuration = Math.max(0, Date.now() - pausedAt);
+        if (turnDeadlineRef.current !== null) turnDeadlineRef.current += pausedDuration;
+        if (matchDeadlineRef.current !== null) matchDeadlineRef.current += pausedDuration;
+        setRoomState((prev) =>
+          prev && prev.status === 'playing'
+            ? { ...prev, turnStartTime: prev.turnStartTime + pausedDuration }
+            : prev
+        );
+      }
+    }
+  }, [confirmAction]);
 
   const handleAddPlayer = () => {
     if (contenders.length < MAX_PLAYERS) {
@@ -135,7 +196,59 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
     setImportError(null);
   };
 
+  const finalizeLocalMatch = (snapshot: RoomState) => {
+    if (matchFinalizedRef.current || !snapshot.matchId) return;
+    matchFinalizedRef.current = true;
+    const ranked = rankPlayersForStandings(snapshot.players);
+    const winnerIdx = snapshot.winner
+      ? snapshot.players.findIndex((p) => p.id === snapshot.winner?.id)
+      : -1;
+    const acceptedCount = snapshot.chain.filter((e) => !e.isImported).length;
+
+    matchEventsRef.current.push({
+      type: 'match_end',
+      matchId: snapshot.matchId,
+      endedAt: Date.now(),
+      reason: anonymizeGameOverReason(snapshot.gameOverReason),
+      winnerSeatIndex: winnerIdx >= 0 ? winnerIdx : null,
+      totalTurns: snapshot.turnCount,
+      totalAcceptedWords: acceptedCount,
+      standings: ranked.map((p) => ({
+        seatIndex: snapshot.players.indexOf(p),
+        isBot: Boolean(p.isBot),
+        score: p.score,
+        wordsPlayed: p.wordsPlayedCount,
+        strikes: p.strikes,
+        isEliminated: p.isEliminated,
+        bestStreak: p.bestStreak || 0,
+        avgResponseMs: p.wordsPlayedCount > 0 ? Math.round((p.totalResponseMs || 0) / p.wordsPlayedCount) : null
+      }))
+    });
+
+    snapshot.matchReport = buildMatchLetterReport(snapshot.matchId, matchEventsRef.current);
+    const finalEvents = [...matchEventsRef.current];
+    setMatchLogEvents(finalEvents);
+
+    if (snapshot.settings.collectTelemetry !== false) {
+      fetch('/api/telemetry/match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: finalEvents })
+      }).catch(() => {
+        // Ignore non-critical telemetry upload errors
+      });
+    }
+  };
+
   const startMatch = () => {
+    const now = Date.now();
+    const matchId = makeLocalId();
+    const matchSeed = generateMatchSeed();
+    const rng = createSeededRng(matchSeed);
+    rngRef.current = rng;
+    matchFinalizedRef.current = false;
+    firstKeystrokeMsRef.current = null;
+
     const players: Player[] = contenders.map((c, i) => ({
       id: `local-player-${i}`,
       name: c.name.trim() || `Player ${i + 1}`,
@@ -145,6 +258,7 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
       cardPattern: c.cardPattern,
       avatarFrame: c.avatarFrame,
       isHost: i === 0,
+      isBot: false,
       isReady: true,
       isConnected: true,
       strikes: 0,
@@ -160,23 +274,48 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
       'LOCAL-MATCH',
       players[0],
       settings,
-      importedGame || undefined
+      importedGame || undefined,
+      { now: () => now, random: rng }
     );
 
-    const now = Date.now();
     state.players = players;
     state.status = 'playing';
     state.turnStartTime = now;
     state.timeRemaining = settings.turnTimeLimit;
     state.matchStartTime = now;
     state.matchTimeRemaining = settings.matchTimeLimit;
+    state.matchId = matchId;
+    state.matchSeed = matchSeed;
+    state.rulesVersion = RULES_VERSION;
+    state.lexiconVersion = lexiconVersionRef.current;
 
+    turnDeadlineRef.current = settings.turnTimeLimit > 0 ? now + settings.turnTimeLimit * 1000 : null;
+    matchDeadlineRef.current = settings.matchTimeLimit > 0 ? now + settings.matchTimeLimit * 1000 : null;
+
+    matchEventsRef.current = [
+      {
+        type: 'match_start',
+        schemaVersion: '1.0',
+        matchId,
+        startedAt: now,
+        mode: 'pass_and_play',
+        lexiconVersion: lexiconVersionRef.current,
+        rulesVersion: RULES_VERSION,
+        seed: matchSeed,
+        settings: { ...settings },
+        playerCount: players.length,
+        seats: players.map((p, idx) => ({ seatIndex: idx, isBot: Boolean(p.isBot) })),
+        importedWordCount: state.importedMatchInfo?.totalImportedWords ?? 0,
+        initialLetter: state.currentLetter
+      }
+    ];
+    setMatchLogEvents([]);
     setRoomState(state);
     setInGame(true);
     sounds.playChime();
   };
 
-  // Unified 1-second timer for both match clock and turn clock
+  // Accurate deadline-based 200ms timer (restarted on every turn, paused cleanly on confirm modals)
   const hasAnyTimer =
     Boolean(roomState) &&
     ((roomState?.settings.turnTimeLimit ?? 0) > 0 || (roomState?.settings.matchTimeLimit ?? 0) > 0);
@@ -187,7 +326,9 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
     }
 
     const timer = setInterval(() => {
-      if (pausedByModalRef.current) return;
+      if (pausedByModalRef.current || submittingRef.current) return;
+      const now = Date.now();
+
       setRoomState((prev) => {
         if (!prev || prev.status !== 'playing') return prev;
 
@@ -195,82 +336,305 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
         const turnLimited = prev.settings.turnTimeLimit > 0;
 
         let nextMatchTime = prev.matchTimeRemaining;
+        let matchExpired = false;
+        if (matchLimited && !prev.isFinalRound && matchDeadlineRef.current !== null) {
+          nextMatchTime = Math.max(0, Math.ceil((matchDeadlineRef.current - now) / 1000));
+          matchExpired = now >= matchDeadlineRef.current;
+        }
+
         let nextTurnTime = prev.timeRemaining;
-
-        if (matchLimited && !prev.isFinalRound) {
-          nextMatchTime = Math.max(0, prev.matchTimeRemaining - 1);
-        }
-        if (turnLimited && !submittingRef.current) {
-          nextTurnTime = Math.max(0, prev.timeRemaining - 1);
+        let turnExpired = false;
+        if (turnLimited && turnDeadlineRef.current !== null) {
+          nextTurnTime = Math.max(0, Math.ceil((turnDeadlineRef.current - now) / 1000));
+          turnExpired = now >= turnDeadlineRef.current;
         }
 
-        const turnUrgent = turnLimited && !submittingRef.current && nextTurnTime > 0 && nextTurnTime <= 3;
-        const matchUrgent = matchLimited && !prev.isFinalRound && nextMatchTime > 0 && nextMatchTime <= 5;
-        if (turnUrgent || matchUrgent) {
-          sounds.playTick(true);
-        } else if (turnLimited && !submittingRef.current && nextTurnTime > 0 && nextTurnTime <= 5) {
-          sounds.playTick(false);
+        const secondChanged =
+          nextTurnTime !== prev.timeRemaining || nextMatchTime !== prev.matchTimeRemaining;
+
+        if (secondChanged) {
+          const turnUrgent = turnLimited && nextTurnTime > 0 && nextTurnTime <= 3;
+          const matchUrgent = matchLimited && !prev.isFinalRound && nextMatchTime > 0 && nextMatchTime <= 5;
+          if (turnUrgent || matchUrgent) {
+            sounds.playTick(true);
+          } else if (turnLimited && nextTurnTime > 0 && nextTurnTime <= 5) {
+            sounds.playTick(false);
+          }
         }
 
-        // When match clock hits 0, trigger Final Round so every player gets equal turns
-        if (matchLimited && !prev.isFinalRound && nextMatchTime <= 0) {
+        if (matchLimited && !prev.isFinalRound && matchExpired) {
+          matchDeadlineRef.current = null;
           const cloned = structuredClone(prev);
           cloned.matchTimeRemaining = 0;
           cloned.timeRemaining = nextTurnTime;
           const finalCheck = triggerFinalRoundOnClockExpiry(cloned);
           if (finalCheck.isGameOver) {
+            finalizeLocalMatch(cloned);
             sounds.playVictory();
             return cloned;
           }
-          if (turnLimited && !submittingRef.current && nextTurnTime <= 0) {
+          if (turnLimited && turnExpired) {
             sounds.playError();
-            const outcome = applyTimeoutToRoom(cloned);
+            const outcome = recordAndApplyLocalTimeout(cloned, now);
             if ('isGameOver' in outcome && outcome.isGameOver) {
+              finalizeLocalMatch(cloned);
               sounds.playVictory();
+            } else {
+              resetLocalTurnDeadline(cloned, now);
             }
           }
           return cloned;
         }
 
-        if (turnLimited && !submittingRef.current && nextTurnTime <= 0) {
+        if (turnLimited && turnExpired) {
           sounds.playError();
           const cloned = structuredClone(prev);
           cloned.matchTimeRemaining = nextMatchTime;
-          const outcome = applyTimeoutToRoom(cloned);
+          const outcome = recordAndApplyLocalTimeout(cloned, now);
           if ('isGameOver' in outcome && outcome.isGameOver) {
+            finalizeLocalMatch(cloned);
             sounds.playVictory();
+          } else {
+            resetLocalTurnDeadline(cloned, now);
           }
           return cloned;
         }
 
+        if (!secondChanged) return prev;
         return {
           ...prev,
           timeRemaining: nextTurnTime,
           matchTimeRemaining: nextMatchTime
         };
       });
-    }, 1000);
+    }, 200);
 
     return () => clearInterval(timer);
   }, [inGame, roomState?.status, hasAnyTimer]);
 
+  const resetLocalTurnDeadline = (state: RoomState, now: number) => {
+    state.turnStartTime = now;
+    state.timeRemaining = state.settings.turnTimeLimit;
+    firstKeystrokeMsRef.current = null;
+    turnDeadlineRef.current =
+      state.settings.turnTimeLimit > 0 ? now + state.settings.turnTimeLimit * 1000 : null;
+  };
+
+  const recordAndApplyLocalTimeout = (snapshot: RoomState, now: number) => {
+    const activePlayer = snapshot.players[snapshot.currentTurnIndex];
+    const seatIndex = snapshot.currentTurnIndex;
+    const requiredLetter = snapshot.currentLetter.toLowerCase();
+    const scoreBefore = activePlayer?.score ?? 0;
+    const leaderScore = snapshot.players.reduce((m, p) => Math.max(m, p.score), 0);
+    const streakBefore = activePlayer?.streak ?? 0;
+    const strikesBefore = activePlayer?.strikes ?? 0;
+    const isFinalRound = snapshot.isFinalRound;
+    const burnedWordsBefore = Object.keys(snapshot.burnedWords).length;
+    const burnedFamiliesBefore = Object.keys(snapshot.burnedFamilyKeys || {}).length;
+    const ttkMs = firstKeystrokeMsRef.current;
+
+    const outcome = applyTimeoutToRoom(snapshot, { now: () => now, random: rngRef.current });
+
+    if (snapshot.matchId && 'violation' in outcome && outcome.violation) {
+      matchEventsRef.current.push({
+        type: 'turn',
+        matchId: snapshot.matchId,
+        turnNumber: outcome.violation.turnNumber,
+        timestamp: now,
+        seatIndex,
+        isBot: Boolean(activePlayer?.isBot),
+        requiredLetter,
+        outcome: 'timeout',
+        elapsedMs: snapshot.settings.turnTimeLimit * 1000,
+        timeToFirstKeystrokeMs: ttkMs,
+        typingDurationMs: null,
+        scoreBefore,
+        scoreGapToLeader: scoreBefore - leaderScore,
+        streakBefore,
+        strikesBefore,
+        isFinalRound,
+        burnedWordsBefore,
+        burnedFamiliesBefore,
+        violationType: 'TIMEOUT',
+        submittedDictionaryWord: null,
+        originalTurn: null,
+        forgettingLagTurns: null
+      });
+      if (outcome.letterReset) {
+        matchEventsRef.current.push({
+          type: 'letter_reset',
+          matchId: snapshot.matchId,
+          turnNumber: outcome.violation.turnNumber,
+          timestamp: now,
+          fromLetter: outcome.letterReset.fromLetter,
+          toLetter: outcome.letterReset.toLetter,
+          missedCount: outcome.letterReset.missedCount
+        });
+      }
+    }
+
+    return outcome;
+  };
+
+  const handleTypingStart = () => {
+    if (!roomState || roomState.status !== 'playing') return;
+    if (firstKeystrokeMsRef.current !== null) return;
+    firstKeystrokeMsRef.current =
+      roomState.turnStartTime > 0 ? Math.max(0, Date.now() - roomState.turnStartTime) : 0;
+  };
+
+  const handlePassTurn = () => {
+    if (!roomState || roomState.status !== 'playing' || roomState.settings.turnTimeLimit > 0) return;
+    const now = Date.now();
+    const snapshot = structuredClone(roomState);
+    const curr = snapshot.players[snapshot.currentTurnIndex];
+    const seatIndex = snapshot.currentTurnIndex;
+    const requiredLetter = snapshot.currentLetter.toLowerCase();
+    const scoreBefore = curr.score;
+    const leaderScore = snapshot.players.reduce((m, p) => Math.max(m, p.score), 0);
+    const burnedWordsBefore = Object.keys(snapshot.burnedWords).length;
+    const burnedFamiliesBefore = Object.keys(snapshot.burnedFamilyKeys || {}).length;
+    const elapsedMs = snapshot.turnStartTime > 0 ? Math.max(200, now - snapshot.turnStartTime) : 0;
+    const ttkMs = firstKeystrokeMsRef.current;
+
+    sounds.playError();
+    const outcome = applyPassTurnToRoom(snapshot, curr, { now: () => now, random: rngRef.current });
+
+    if (snapshot.matchId) {
+      matchEventsRef.current.push({
+        type: 'turn',
+        matchId: snapshot.matchId,
+        turnNumber: outcome.violation.turnNumber,
+        timestamp: now,
+        seatIndex,
+        isBot: Boolean(curr.isBot),
+        requiredLetter,
+        outcome: 'pass',
+        elapsedMs,
+        timeToFirstKeystrokeMs: ttkMs,
+        typingDurationMs: null,
+        scoreBefore,
+        scoreGapToLeader: scoreBefore - leaderScore,
+        streakBefore: 0,
+        strikesBefore: Math.max(0, curr.strikes - (snapshot.settings.gameMode === 'strikes' ? 1 : 0)),
+        isFinalRound: snapshot.isFinalRound,
+        burnedWordsBefore,
+        burnedFamiliesBefore,
+        violationType: 'PASSED_TURN',
+        submittedDictionaryWord: null,
+        originalTurn: null,
+        forgettingLagTurns: null
+      });
+      if (outcome.letterReset) {
+        matchEventsRef.current.push({
+          type: 'letter_reset',
+          matchId: snapshot.matchId,
+          turnNumber: outcome.violation.turnNumber,
+          timestamp: now,
+          fromLetter: outcome.letterReset.fromLetter,
+          toLetter: outcome.letterReset.toLetter,
+          missedCount: outcome.letterReset.missedCount
+        });
+      }
+    }
+
+    if (outcome.isGameOver) {
+      finalizeLocalMatch(snapshot);
+      sounds.playVictory();
+    } else {
+      resetLocalTurnDeadline(snapshot, now);
+    }
+    setRoomState(snapshot);
+  };
+
   const handleSubmitWord = async (rawWord: string) => {
     if (!roomState || roomState.status !== 'playing' || submittingRef.current) return;
     submittingRef.current = true;
+    const now = Date.now();
     const responseTimeMs =
-      roomState.turnStartTime > 0 ? Math.max(200, Date.now() - roomState.turnStartTime) : 4000;
+      roomState.turnStartTime > 0 ? Math.max(200, now - roomState.turnStartTime) : 4000;
+    const ttkMs = firstKeystrokeMsRef.current;
 
     try {
       const word = rawWord.trim().toLowerCase();
       const snapshot = structuredClone(roomState);
       const curr = snapshot.players[snapshot.currentTurnIndex];
+      const seatIndex = snapshot.currentTurnIndex;
+      const requiredLetter = snapshot.currentLetter.toLowerCase();
+      const scoreBefore = curr.score;
+      const leaderScore = snapshot.players.reduce((m, p) => Math.max(m, p.score), 0);
+      const streakBefore = curr.streak;
+      const strikesBefore = curr.strikes;
+      const isFinalRound = snapshot.isFinalRound;
+      const burnedWordsBefore = Object.keys(snapshot.burnedWords).length;
+      const burnedFamiliesBefore = Object.keys(snapshot.burnedFamilyKeys || {}).length;
       const turnNumber = ++snapshot.turnCount;
 
-      const prelim = checkPrelimWordSubmission(snapshot, curr, word, turnNumber);
+      const recordViolation = (
+        violation: NonNullable<ReturnType<typeof checkPrelimWordSubmission>>,
+        isDictWord: boolean,
+        letterReset?: { fromLetter: string; toLetter: string; missedCount: number }
+      ) => {
+        if (!snapshot.matchId) return;
+        const origTurn = typeof violation.originalTurn === 'number' ? violation.originalTurn : null;
+        matchEventsRef.current.push({
+          type: 'turn',
+          matchId: snapshot.matchId,
+          turnNumber: violation.turnNumber,
+          timestamp: now,
+          seatIndex,
+          isBot: Boolean(curr.isBot),
+          requiredLetter,
+          outcome: 'violation',
+          elapsedMs: responseTimeMs,
+          timeToFirstKeystrokeMs: ttkMs,
+          typingDurationMs: ttkMs !== null ? Math.max(0, responseTimeMs - ttkMs) : null,
+          scoreBefore,
+          scoreGapToLeader: scoreBefore - leaderScore,
+          streakBefore,
+          strikesBefore,
+          isFinalRound,
+          burnedWordsBefore,
+          burnedFamiliesBefore,
+          violationType: violation.type,
+          submittedDictionaryWord: isDictWord ? word : null,
+          originalTurn: origTurn,
+          forgettingLagTurns: origTurn !== null ? Math.max(0, violation.turnNumber - origTurn) : null
+        });
+        if (letterReset) {
+          matchEventsRef.current.push({
+            type: 'letter_reset',
+            matchId: snapshot.matchId,
+            turnNumber: violation.turnNumber,
+            timestamp: now,
+            fromLetter: letterReset.fromLetter,
+            toLetter: letterReset.toLetter,
+            missedCount: letterReset.missedCount
+          });
+        }
+      };
+
+      const prelim = checkPrelimWordSubmission(snapshot, curr, word, turnNumber, {
+        now: () => now,
+        random: rngRef.current
+      });
       if (prelim) {
         sounds.playError();
-        const outcome = applyViolationToRoom(snapshot, curr, prelim);
-        if (outcome.isGameOver) sounds.playVictory();
+        const isDictWord =
+          prelim.type === 'DUPLICATE_WORD' ||
+          prelim.type === 'VERB_FORM_BURNED' ||
+          prelim.type === 'WORD_FORM_BURNED';
+        const outcome = applyViolationToRoom(snapshot, curr, prelim, {
+          now: () => now,
+          random: rngRef.current
+        });
+        recordViolation(prelim, isDictWord, outcome.letterReset);
+        if (outcome.isGameOver) {
+          finalizeLocalMatch(snapshot);
+          sounds.playVictory();
+        } else {
+          resetLocalTurnDeadline(snapshot, now);
+        }
         setRoomState(snapshot);
         return;
       }
@@ -283,38 +647,109 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
         return;
       }
       const data: WordVerificationResult = await res.json();
+      if (data.lexiconVersion) {
+        snapshot.lexiconVersion = data.lexiconVersion;
+        lexiconVersionRef.current = data.lexiconVersion;
+      }
 
       if (!data.isValid) {
         sounds.playError();
-        const outcome = applyViolationToRoom(snapshot, curr, {
-          type: 'INVALID_DICTIONARY_WORD',
+        const violation = {
+          type: 'INVALID_DICTIONARY_WORD' as const,
           message: `'${word}' is not a valid English dictionary word.`,
           offendingWord: word,
           playerId: curr.id,
           playerName: curr.name,
           turnNumber,
-          timestamp: Date.now()
+          timestamp: now
+        };
+        const outcome = applyViolationToRoom(snapshot, curr, violation, {
+          now: () => now,
+          random: rngRef.current
         });
-        if (outcome.isGameOver) sounds.playVictory();
+        recordViolation(violation, false, outcome.letterReset);
+        if (outcome.isGameOver) {
+          finalizeLocalMatch(snapshot);
+          sounds.playVictory();
+        } else {
+          resetLocalTurnDeadline(snapshot, now);
+        }
         setRoomState(snapshot);
         return;
       }
 
-      const familyViolation = checkBurnedWordFamilies(snapshot, curr, data, turnNumber);
+      const familyViolation = checkBurnedWordFamilies(snapshot, curr, data, turnNumber, {
+        now: () => now,
+        random: rngRef.current
+      });
       if (familyViolation) {
         sounds.playError();
-        const outcome = applyViolationToRoom(snapshot, curr, familyViolation);
-        if (outcome.isGameOver) sounds.playVictory();
+        const outcome = applyViolationToRoom(snapshot, curr, familyViolation, {
+          now: () => now,
+          random: rngRef.current
+        });
+        recordViolation(familyViolation, true, outcome.letterReset);
+        if (outcome.isGameOver) {
+          finalizeLocalMatch(snapshot);
+          sounds.playVictory();
+        } else {
+          resetLocalTurnDeadline(snapshot, now);
+        }
         setRoomState(snapshot);
         return;
       }
 
-      const outcome = applyAcceptedWordToRoom(snapshot, curr, data, turnNumber, responseTimeMs);
+      const outcome = applyAcceptedWordToRoom(
+        snapshot,
+        curr,
+        data,
+        turnNumber,
+        responseTimeMs,
+        { now: () => now, random: rngRef.current },
+        ttkMs ?? undefined
+      );
+
+      if (snapshot.matchId) {
+        matchEventsRef.current.push({
+          type: 'turn',
+          matchId: snapshot.matchId,
+          turnNumber: outcome.wordEntry.turnNumber,
+          timestamp: now,
+          seatIndex,
+          isBot: Boolean(curr.isBot),
+          requiredLetter,
+          outcome: 'accepted',
+          elapsedMs: outcome.wordEntry.responseTimeMs ?? responseTimeMs,
+          timeToFirstKeystrokeMs: ttkMs,
+          typingDurationMs:
+            ttkMs !== null ? Math.max(0, (outcome.wordEntry.responseTimeMs ?? responseTimeMs) - ttkMs) : null,
+          scoreBefore,
+          scoreGapToLeader: scoreBefore - leaderScore,
+          streakBefore,
+          strikesBefore,
+          isFinalRound,
+          burnedWordsBefore,
+          burnedFamiliesBefore,
+          word: outcome.wordEntry.word,
+          wordLength: outcome.wordEntry.word.length,
+          endingLetter: outcome.wordEntry.word.charAt(outcome.wordEntry.word.length - 1),
+          pointsEarned: outcome.wordEntry.pointsEarned,
+          scoreBreakdown: outcome.wordEntry.scoreBreakdown,
+          familyIds: data.familyIds,
+          isVerb: outcome.wordEntry.isVerb,
+          tagsenseCount: data.tagsenseCount,
+          wordnetTopic: data.wordnetTopic
+        });
+      }
+
       if (outcome.isGameOver) {
+        finalizeLocalMatch(snapshot);
         sounds.playVictory();
       } else {
+        resetLocalTurnDeadline(snapshot, Date.now());
         sounds.playSuccess(outcome.wordEntry.scoreBreakdown?.streakCount || 1);
       }
+
       setRoomState((prev) => {
         if (!prev || prev.status !== 'playing') return prev;
         if (!snapshot.isFinalRound && snapshot.status === 'playing') {
@@ -334,6 +769,7 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
       if (!prev || prev.status !== 'playing') return prev;
       const cloned = structuredClone(prev);
       applyMatchEndedManuallyToRoom(cloned);
+      finalizeLocalMatch(cloned);
       return cloned;
     });
     sounds.playVictory();
@@ -530,6 +966,8 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
                 roomState={roomState}
                 currentPlayer={roomState.players[roomState.currentTurnIndex]}
                 onSubmitWord={handleSubmitWord}
+                onTypingStart={handleTypingStart}
+                onPassTurn={handlePassTurn}
                 canEndMatch={true}
                 isPaused={confirmAction !== null}
                 onRequestEndMatch={() => setConfirmAction('end_match')}
@@ -539,6 +977,7 @@ export const PassAndPlay: React.FC<PassAndPlayProps> = ({
               {roomState.status === 'game_over' && (
                 <GameOverModal
                   roomState={roomState}
+                  localLogEvents={matchLogEvents}
                   isHost={true}
                   onRestart={startMatch}
                   onLeave={onBackToHome}

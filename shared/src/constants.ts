@@ -1,3 +1,5 @@
+export const RULES_VERSION = '2.0.0';
+
 export const MAX_PLAYERS = 16;
 
 export const STARTING_LETTERS = [
@@ -5,10 +7,17 @@ export const STARTING_LETTERS = [
   'm', 'n', 'o', 'p', 'r', 's', 't', 'u', 'w'
 ] as const;
 
-export const TRICKY_BONUS_LETTERS = ['x', 'z', 'q', 'j'] as const;
+// Tier-1 trap endings (+12): rare endings that force hard starts
+export const TRAP_TIER1_LETTERS = ['x', 'z', 'q', 'j'] as const;
+// Tier-2 trap endings (+6): Y has an ~19:1 end/start bottleneck without over-rewarding common -y/-ly suffixes
+export const TRAP_TIER2_LETTERS = ['y'] as const;
+// Backwards-compatible alias for Tier-1 trap endings
+export const TRICKY_BONUS_LETTERS = TRAP_TIER1_LETTERS;
 
-export const HARD_START_TIER1_LETTERS = ['q', 'x', 'z', 'j'] as const;
-export const HARD_START_TIER2_LETTERS = ['k', 'v', 'w', 'y'] as const;
+// Tier-1 hard starts (+15): genuinely scarce starting pools (Y promoted alongside Q/X/Z/J)
+export const HARD_START_TIER1_LETTERS = ['q', 'x', 'z', 'j', 'y'] as const;
+// Tier-2 hard starts (+8)
+export const HARD_START_TIER2_LETTERS = ['k', 'v', 'w'] as const;
 
 export const RARE_LETTERS_HIGH = ['q', 'x', 'z', 'j'] as const;
 export const RARE_LETTERS_MID = ['k', 'v', 'w', 'y'] as const;

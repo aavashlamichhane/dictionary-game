@@ -49,6 +49,7 @@ function loadSession(): SavedSession | null {
 
 export function useSocket() {
   const socketRef = useRef<TypedSocket | null>(null);
+  const mySeatIdRef = useRef<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [currentPlayer, setCurrentPlayer] = useState<Player | null>(null);
@@ -85,6 +86,7 @@ export function useSocket() {
     });
 
     socket.on('room:joined', (data) => {
+      mySeatIdRef.current = data.player?.id || data.spectator?.id || null;
       setCurrentPlayer(data.player || null);
       setCurrentSpectator(data.spectator || null);
       setIsSpectator(Boolean(data.isSpectator || (!data.player && data.spectator)));
@@ -104,14 +106,15 @@ export function useSocket() {
 
     socket.on('room:updated', (updatedRoom) => {
       setRoom(updatedRoom);
-      if (socket.id) {
-        const foundPlayer = updatedRoom.players.find((p) => p.id === socket.id);
+      const seatId = mySeatIdRef.current;
+      if (seatId) {
+        const foundPlayer = updatedRoom.players.find((p) => p.id === seatId);
         if (foundPlayer) {
           setCurrentPlayer(foundPlayer);
           setCurrentSpectator(null);
           setIsSpectator(false);
         } else {
-          const foundSpec = (updatedRoom.spectators || []).find((s) => s.id === socket.id);
+          const foundSpec = (updatedRoom.spectators || []).find((s) => s.id === seatId);
           if (foundSpec) {
             setCurrentPlayer(null);
             setCurrentSpectator(foundSpec);
@@ -123,6 +126,7 @@ export function useSocket() {
 
     socket.on('room:kicked', (data) => {
       saveSession(null);
+      mySeatIdRef.current = null;
       setRoom(null);
       setCurrentPlayer(null);
       setCurrentSpectator(null);
@@ -143,6 +147,10 @@ export function useSocket() {
       setTimeout(() => {
         setReactions((prev) => prev.filter((r) => r.id !== reaction.id));
       }, 2400);
+    });
+
+    socket.on('game:typing', (data) => {
+      setRoom((prev) => (prev ? { ...prev, typingPlayerId: data.playerId } : null));
     });
 
     socket.on('game:word_accepted', (data) => {
@@ -290,6 +298,7 @@ export function useSocket() {
 
   const leaveRoom = useCallback(() => {
     saveSession(null);
+    mySeatIdRef.current = null;
     if (socketRef.current) {
       socketRef.current.emit('room:leave');
       setRoom(null);
@@ -339,6 +348,18 @@ export function useSocket() {
   const submitWord = useCallback((word: string) => {
     if (socketRef.current) {
       socketRef.current.emit('game:submit_word', { word });
+    }
+  }, []);
+
+  const emitTypingStart = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.emit('game:typing_start');
+    }
+  }, []);
+
+  const passTurn = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.emit('game:pass_turn');
     }
   }, []);
 
@@ -430,6 +451,8 @@ export function useSocket() {
     toggleReady,
     startGame,
     submitWord,
+    emitTypingStart,
+    passTurn,
     sendReaction,
     kickPlayer,
     transferHost,

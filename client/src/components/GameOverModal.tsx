@@ -1,13 +1,35 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { RoomState, rankPlayersForStandings } from '@dict-game/shared';
-import { Trophy, RotateCcw, Home, Skull, CheckCircle2, Download, Zap, Flame, BookOpen, Award, Crown, UserPlus } from 'lucide-react';
-import { exportGameFile } from '../utils/gameStorage.js';
+import { MatchLogEvent, RoomState, rankPlayersForStandings } from '@dict-game/shared';
+import {
+  Trophy,
+  RotateCcw,
+  Home,
+  Skull,
+  CheckCircle2,
+  Download,
+  Zap,
+  Flame,
+  BookOpen,
+  Award,
+  Crown,
+  UserPlus,
+  BarChart3,
+  FileText,
+  ChevronDown,
+  ChevronUp
+} from 'lucide-react';
+import {
+  downloadServerMatchJsonl,
+  exportGameFile,
+  exportMatchLogJsonl
+} from '../utils/gameStorage.js';
 import { PlayerAvatar, hexToRgba } from './PlayerAvatar.js';
 import { PlayerCardPreview } from './PlayerCardPreview.js';
 
 interface GameOverModalProps {
   roomState: RoomState;
+  localLogEvents?: MatchLogEvent[];
   isHost: boolean;
   isSpectator?: boolean;
   onJoinAsPlayer?: () => void;
@@ -15,17 +37,44 @@ interface GameOverModalProps {
   onLeave: () => void;
 }
 
+function formatMs(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—';
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   roomState,
+  localLogEvents,
   isHost,
   isSpectator = false,
   onJoinAsPlayer,
   onRestart,
   onLeave
 }) => {
+  const [reportOpen, setReportOpen] = useState(false);
+  const [downloadingLog, setDownloadingLog] = useState(false);
+
   const winner = roomState.winner;
   const standings = useMemo(() => rankPlayersForStandings(roomState.players), [roomState.players]);
   const showPodium = standings.length >= 3;
+  const report = roomState.matchReport;
+  const canExportJsonl = Boolean(
+    (localLogEvents && localLogEvents.length > 0) || roomState.matchId
+  );
+
+  const handleExportJsonl = async () => {
+    if (localLogEvents && localLogEvents.length > 0) {
+      exportMatchLogJsonl(localLogEvents, roomState.matchId || roomState.code);
+      return;
+    }
+    if (!roomState.matchId || downloadingLog) return;
+    setDownloadingLog(true);
+    try {
+      await downloadServerMatchJsonl(roomState.matchId);
+    } finally {
+      setDownloadingLog(false);
+    }
+  };
 
   const awards = useMemo(() => {
     const playedEntries = roomState.chain.filter((e) => !e.isImported);
@@ -92,7 +141,6 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     });
   }, []);
 
-  // Podium order: 2nd (left), 1st (center tallest), 3rd (right)
   const podiumSlots = showPodium
     ? [
         { player: standings[1], place: 2, heightClass: 'pt-4 pb-3', delay: '120ms' },
@@ -261,16 +309,136 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
+        {/* Post-Match Letter Report */}
+        {report && report.totalTurns > 0 && (
+          <section className="border border-line rounded-xl bg-board/70 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setReportOpen((v) => !v)}
+              aria-expanded={reportOpen}
+              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-tray/50 transition-colors"
+            >
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-ink">
+                <BarChart3 className="w-4 h-4 text-teal-text" />
+                <span>Post-match letter report</span>
+              </span>
+              <span className="inline-flex items-center gap-2 text-xs text-ink-muted tabular-nums">
+                <span>
+                  {report.acceptedTurns}/{report.totalTurns} clean
+                  {report.avgTtkMs !== null ? ` · ${formatMs(report.avgTtkMs)} think` : ''}
+                </span>
+                {reportOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+
+            {reportOpen && (
+              <div className="px-4 pb-4 pt-2 border-t border-line/70 space-y-4 animate-fade-in">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+                  <div className="bg-surface border border-line rounded-lg p-2.5">
+                    <span className="text-ink-muted block">Avg reply</span>
+                    <strong className="font-mono text-sm text-ink">{formatMs(report.avgResponseMs)}</strong>
+                  </div>
+                  <div className="bg-surface border border-line rounded-lg p-2.5">
+                    <span className="text-ink-muted block">Avg think (TTK)</span>
+                    <strong className="font-mono text-sm text-ink">{formatMs(report.avgTtkMs)}</strong>
+                  </div>
+                  <div className="bg-surface border border-line rounded-lg p-2.5">
+                    <span className="text-ink-muted block">Avg typing</span>
+                    <strong className="font-mono text-sm text-ink">{formatMs(report.avgTypingMs)}</strong>
+                  </div>
+                  <div className="bg-surface border border-line rounded-lg p-2.5">
+                    <span className="text-ink-muted block">Misses / resets</span>
+                    <strong className="font-mono text-sm text-ink">
+                      {report.missTurns} / {report.letterResets}
+                    </strong>
+                  </div>
+                </div>
+
+                {report.hardestLetters.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wider">
+                      Hardest letters faced
+                    </h4>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs tabular-nums">
+                      {report.hardestLetters.map((item) => (
+                        <div
+                          key={item.letter}
+                          className="bg-surface border border-line rounded-lg px-2.5 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-md bg-teal-tint text-teal-text font-mono font-bold inline-flex items-center justify-center uppercase shrink-0">
+                              {item.letter}
+                            </span>
+                            <div className="min-w-0">
+                              <span className="block font-medium text-ink truncate">
+                                {item.turnsFaced} {item.turnsFaced === 1 ? 'turn' : 'turns'}
+                                {item.missCount > 0 ? ` · ${item.missCount} miss` : ''}
+                              </span>
+                              <span className="block text-[11px] text-ink-muted truncate">
+                                {formatMs(item.avgResponseMs)} avg
+                                {typeof item.remainingSpeakableStarts === 'number'
+                                  ? ` · ${item.remainingSpeakableStarts} left`
+                                  : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {report.turningPoints.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-ink-muted uppercase tracking-wider">
+                      Key moments
+                    </h4>
+                    <div className="space-y-1 text-xs">
+                      {report.turningPoints.slice(0, 5).map((tp, idx) => (
+                        <div
+                          key={`${tp.turnNumber}-${tp.kind}-${idx}`}
+                          className="flex items-center justify-between gap-2 bg-surface border border-line rounded-lg px-2.5 py-1.5"
+                        >
+                          <span className="font-medium text-ink truncate">
+                            <span className="font-mono text-ink-muted mr-1.5">T{tp.turnNumber}</span>
+                            {tp.label}
+                          </span>
+                          <span className="text-ink-muted truncate max-w-[55%] text-right">{tp.detail}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Actions */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-line/80">
-          <button
-            type="button"
-            onClick={() => exportGameFile(roomState)}
-            className="h-10 px-4 rounded-xl bg-board hover:bg-tray border border-line text-sm font-medium text-ink inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            <Download className="w-4 h-4 text-teal-text" />
-            <span>Export match (.json)</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => exportGameFile(roomState)}
+              className="h-10 px-3.5 rounded-xl bg-board hover:bg-tray border border-line text-sm font-medium text-ink inline-flex items-center justify-center gap-2 transition-colors flex-1 sm:flex-none"
+            >
+              <Download className="w-4 h-4 text-teal-text" />
+              <span>Export (.json)</span>
+            </button>
+
+            {canExportJsonl && (
+              <button
+                type="button"
+                disabled={downloadingLog}
+                onClick={handleExportJsonl}
+                title="Download anonymized turn-by-turn research & replay log (JSONL)"
+                className="h-10 px-3.5 rounded-xl bg-board hover:bg-tray border border-line text-sm font-medium text-ink inline-flex items-center justify-center gap-2 transition-colors flex-1 sm:flex-none"
+              >
+                <FileText className="w-4 h-4 text-ochre-dark" />
+                <span>{downloadingLog ? 'Saving...' : 'Turn log (.jsonl)'}</span>
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-2.5">
             <button

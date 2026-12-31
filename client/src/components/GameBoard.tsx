@@ -8,10 +8,9 @@ import {
   getNextPlayerIndex,
   calculateWordScore,
   getSpeedEvaluation,
-  rankPlayersForStandings,
-  HARD_START_TIER1_LETTERS,
-  HARD_START_TIER2_LETTERS,
-  TRICKY_BONUS_LETTERS
+  getHardStartBonus,
+  getTrapEndingBonus,
+  rankPlayersForStandings
 } from '@dict-game/shared';
 import {
   Send,
@@ -29,7 +28,9 @@ import {
   Flag,
   Eye,
   Crown,
-  UserX
+  UserX,
+  RefreshCw,
+  SkipForward
 } from 'lucide-react';
 import { ViolationBanner } from './ViolationBanner.js';
 import { WordChain } from './WordChain.js';
@@ -85,7 +86,9 @@ const TurnPaceStrip: React.FC<{
     ? `Swift +${liveSpeed.speedBonus}`
     : liveSpeed.tier === 'steady'
     ? `Steady +${liveSpeed.speedBonus}`
-    : 'Slow (-25% length)';
+    : turnTimeLimit > 0
+    ? 'Slow (-25% length)'
+    : 'Relaxed (no clock)';
 
   const paceStyle = isPaused
     ? 'bg-ochre-tint text-ochre-dark border-ochre/40'
@@ -95,7 +98,9 @@ const TurnPaceStrip: React.FC<{
     ? 'bg-teal-tint text-teal-text border-teal/30'
     : liveSpeed.tier === 'steady'
     ? 'bg-ochre-tint text-ochre-dark border-ochre/30'
-    : 'bg-vermilion-tint text-vermilion-dark border-vermilion/35';
+    : turnTimeLimit > 0
+    ? 'bg-vermilion-tint text-vermilion-dark border-vermilion/35'
+    : 'bg-surface text-ink-muted border-line';
 
   return (
     <div className="space-y-1 sm:space-y-2 bg-board border border-line rounded-xl px-2.5 py-1.5 sm:p-3.5">
@@ -198,6 +203,8 @@ interface GameBoardProps {
   currentPlayer: Player | null;
   isSpectator?: boolean;
   onSubmitWord: (word: string) => void;
+  onTypingStart?: () => void;
+  onPassTurn?: () => void;
   onRequestEndMatch?: () => void;
   canEndMatch?: boolean;
   endMatchDisabledLabel?: string;
@@ -221,6 +228,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   currentPlayer,
   isSpectator = false,
   onSubmitWord,
+  onTypingStart,
+  onPassTurn,
   onRequestEndMatch,
   canEndMatch = false,
   endMatchDisabledLabel,
@@ -243,6 +252,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const composerAnchorRef = useRef<HTMLDivElement>(null);
   const prevTurnKeyRef = useRef<string>('');
   const localTurnStartRef = useRef<number>(Date.now());
+  const typedThisTurnRef = useRef<boolean>(false);
 
   const isBoardPaused = isPaused || Boolean(roomState.endMatchVote);
   const isHost = Boolean(currentPlayer?.isHost);
@@ -266,9 +276,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   const turnKey = `${roomState.turnCount}-${roomState.currentTurnIndex}-${activePlayer?.id || ''}`;
 
-  // Reset local turn stopwatch whenever the turn advances
+  // Reset local turn stopwatch & typing-start marker whenever the turn advances
   useEffect(() => {
     localTurnStartRef.current = Date.now();
+    typedThisTurnRef.current = false;
   }, [turnKey]);
 
   // Observe whether the active play composer has scrolled out of view (drives mobile floating HUD)
@@ -350,8 +361,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const cleanDraft = wordInput.trim().toLowerCase();
   const draftStartsRight = cleanDraft.length > 0 && cleanDraft.charAt(0) === currentLetterLower;
   const draftEndingLetter = cleanDraft.length >= minLen ? cleanDraft.charAt(cleanDraft.length - 1) : '';
-  const draftIsTrapEnd =
-    draftEndingLetter !== '' && (TRICKY_BONUS_LETTERS as readonly string[]).includes(draftEndingLetter);
+  const draftTrapBonus = draftEndingLetter !== '' ? getTrapEndingBonus(draftEndingLetter) : 0;
+  const draftIsTrapEnd = draftTrapBonus > 0;
 
   const liveEstimate = useMemo(() => {
     if (!isMyTurn || !draftStartsRight || cleanDraft.length < minLen || !activePlayer) return null;
@@ -374,11 +385,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     roomState.settings.turnTimeLimit
   ]);
 
-  const hardStartBonus = (HARD_START_TIER1_LETTERS as readonly string[]).includes(currentLetterLower)
-    ? 15
-    : (HARD_START_TIER2_LETTERS as readonly string[]).includes(currentLetterLower)
-    ? 8
-    : 0;
+  const hardStartBonus = getHardStartBonus(currentLetterLower);
+  const isOpponentTyping =
+    !isMyTurn && !isPassAndPlay && Boolean(activePlayer && roomState.typingPlayerId === activePlayer.id);
 
   const maxTurnTime = roomState.settings.turnTimeLimit;
   const turnRemaining = roomState.timeRemaining;
@@ -820,9 +829,13 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                     ? `Pass to ${activePlayer?.name}`
                     : 'Your turn — play a word'
                   : isUpNext
-                  ? 'Up next — get ready'
+                  ? isOpponentTyping
+                    ? `Up next — ${activePlayer?.name} is typing...`
+                    : 'Up next — get ready'
                   : activePlayer?.isConnected === false
                   ? `${activePlayer?.name} reconnecting`
+                  : isOpponentTyping
+                  ? `${activePlayer?.name} is typing...`
                   : `Waiting for ${activePlayer?.name}`}
               </span>
             </div>
@@ -1028,6 +1041,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               </div>
             )}
 
+            {/* Full-Lap Missed Letter Reset Notice */}
+            {roomState.letterResetNotice && (
+              <div className="rounded-xl bg-teal-tint/85 border border-teal/40 px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-medium text-teal-text flex items-center gap-2 animate-fade-in">
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>{roomState.letterResetNotice}</span>
+              </div>
+            )}
+
             {/* Instant Context Strip ABOVE Composer: Violation Alert OR Last Word Played */}
             {activeViolation ? (
               <ViolationBanner
@@ -1123,7 +1144,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                       enterKeyHint="send"
                       value={wordInput}
                       onFocus={handleInputFocus}
-                      onChange={(e) => setWordInput(e.target.value.replace(/[^a-zA-Z]/g, ''))}
+                      onChange={(e) => {
+                        const next = e.target.value.replace(/[^a-zA-Z]/g, '');
+                        if (next.length > 0 && !typedThisTurnRef.current && isMyTurn && !isBoardPaused) {
+                          typedThisTurnRef.current = true;
+                          onTypingStart?.();
+                        }
+                        setWordInput(next);
+                      }}
                       disabled={!isMyTurn || roomState.status !== 'playing' || isBoardPaused}
                       aria-label={`Enter word starting with ${currentLetter}`}
                       placeholder={
@@ -1153,6 +1181,22 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                       <span className="hidden sm:inline">Play word</span>
                       <Send className="w-4 h-4 shrink-0" />
                     </button>
+
+                    {maxTurnTime === 0 && isMyTurn && onPassTurn && (
+                      <button
+                        type="button"
+                        disabled={roomState.status !== 'playing' || isBoardPaused}
+                        onClick={() => {
+                          setWordInput('');
+                          onPassTurn();
+                        }}
+                        title="Pass turn (counts as a miss so untimed matches never deadlock)"
+                        className="px-3 sm:px-3.5 py-2 sm:py-3 rounded-xl bg-board hover:bg-vermilion-tint border border-line hover:border-vermilion/40 text-xs sm:text-sm font-semibold text-ink-muted hover:text-vermilion-dark inline-flex items-center gap-1.5 transition-colors shrink-0"
+                      >
+                        <SkipForward className="w-4 h-4 shrink-0" />
+                        <span className="hidden sm:inline">Pass</span>
+                      </button>
+                    )}
                   </div>
 
                   {/* Mobile Compact Single-Line Live Draft Feedback (zero +98px keyboard jump!) */}
@@ -1176,7 +1220,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                             </span>
                             {draftIsTrapEnd && (
                               <span className="px-1.5 py-0.5 rounded bg-vermilion-tint text-vermilion-dark font-semibold text-[11px]">
-                                Trap +12
+                                Trap +{draftTrapBonus}
                               </span>
                             )}
                           </span>
@@ -1238,7 +1282,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                             </span>
                             {draftIsTrapEnd && (
                               <span className="px-1.5 py-0.5 rounded bg-vermilion-tint text-vermilion-dark font-semibold">
-                                Trap +12
+                                Trap +{draftTrapBonus}
                               </span>
                             )}
                             {liveEstimate && (

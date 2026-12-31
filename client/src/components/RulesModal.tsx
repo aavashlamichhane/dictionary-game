@@ -78,10 +78,10 @@ export const RulesModal: React.FC<RulesModalProps> = ({ isOpen, onClose }) => {
             <div className="bg-teal-tint border border-teal/40 rounded-xl p-4 space-y-1.5">
               <div className="flex items-center gap-2 font-semibold text-teal-text">
                 <Layers className="w-4 h-4" />
-                <span>Plural &amp; inflection lock</span>
+                <span>Exact word-family lock</span>
               </div>
               <p className="text-xs text-ink leading-relaxed">
-                Singulars, plurals, and comparatives share a family. <strong>leaf</strong> locks <strong>leaves</strong>; <strong>mouse</strong> locks <strong>mice</strong>; <strong>fast</strong> locks <strong>faster / fastest</strong>.
+                Singulars, plurals, and comparatives share a family by part of speech: <strong>leaf</strong> locks <strong>leaves</strong> (not <strong>left</strong>); <strong>mouse</strong> locks <strong>mice</strong>; <strong>fast</strong> locks <strong>faster / fastest</strong>. Playing a bridge word like <strong>leaves</strong> locks both families.
               </p>
             </div>
           </section>
@@ -97,19 +97,19 @@ export const RulesModal: React.FC<RulesModalProps> = ({ isOpen, onClose }) => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <div className="bg-surface border border-line rounded-lg p-3 space-y-0.5">
                 <strong className="text-ink block">Diminishing word length</strong>
-                <span className="text-ink-muted">3 letters = 15 pts, 4–6 = +7 each, 7–9 = +5 each, 10–14 = +3 each (capped at 66).</span>
+                <span className="text-ink-muted">3 letters = 15 pts, 4–6 = +6 each, 7–9 = +4 each, 10–14 = +2 each (capped at 55).</span>
               </div>
               <div className="bg-surface border border-line rounded-lg p-3 space-y-0.5">
                 <strong className="text-ink block">Speed bonus &amp; anti-stall</strong>
-                <span className="text-ink-muted">Fast plays earn Blitz (+24) or Swift (+10 to +22). Stalling past 80% of the clock trims 25% of extra length points.</span>
+                <span className="text-ink-muted">Fast plays earn Blitz (+28) or Swift (+10 to +25). On timed turns, stalling past 80% trims 25% of extra length points (no penalty when untimed).</span>
               </div>
               <div className="bg-surface border border-line rounded-lg p-3 space-y-0.5">
                 <strong className="text-ink block">Hard letters &amp; traps</strong>
-                <span className="text-ink-muted">Surviving a Q/X/Z/J start gives +15 (+8 for K/V/W/Y). Rare letters inside the word add up to +15. Ending on Q/X/Z/J gives +12.</span>
+                <span className="text-ink-muted">Surviving a Q/X/Z/J/Y start gives +15 (+8 for K/V/W). Rare letters inside add up to +15. Ending on X/Z/Q/J gives +12 (+6 for Y).</span>
               </div>
               <div className="bg-surface border border-line rounded-lg p-3 space-y-0.5">
-                <strong className="text-ink block">Combo streaks</strong>
-                <span className="text-ink-muted">Consecutive clean turns add +5 per step (up to +25 at 6x). Any mistake or timeout resets your streak to 0.</span>
+                <strong className="text-ink block">Streaks &amp; stuck-letter reset</strong>
+                <span className="text-ink-muted">Clean turns add +5 per streak step (up to +25). If every active player misses the same letter in a row, a fresh letter is drawn (toggleable).</span>
               </div>
             </div>
           </section>

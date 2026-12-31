@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { GameSettings, MATCH_TIME_PRESETS_MINUTES, type EndVoteMajority } from '@dict-game/shared';
-import { Timer, Clock, ShieldAlert, Ruler, Flag, ChevronDown, ChevronUp } from 'lucide-react';
+import { Timer, Clock, ShieldAlert, Ruler, Flag, ChevronDown, ChevronUp, RefreshCw, Database } from 'lucide-react';
 import { SlidingTabs } from './SlidingTabs.js';
 
 interface MatchRulesFormProps {
@@ -118,6 +118,18 @@ export const MatchRulesForm: React.FC<MatchRulesFormProps> = ({
           <dt className="text-xs text-ink-muted">Min word length</dt>
           <dd className="font-semibold text-ink mt-0.5 tabular-nums">
             {settings.minWordLength}+ letters
+          </dd>
+        </div>
+        <div className="bg-board border border-line rounded-xl p-3">
+          <dt className="text-xs text-ink-muted">Stuck letter reset</dt>
+          <dd className="font-semibold text-ink mt-0.5">
+            {settings.resetLetterAfterMissedLap !== false ? 'After full missed lap' : 'Off (sticky letter)'}
+          </dd>
+        </div>
+        <div className="bg-board border border-line rounded-xl p-3">
+          <dt className="text-xs text-ink-muted">Anonymous turn stats</dt>
+          <dd className="font-semibold text-ink mt-0.5">
+            {settings.collectTelemetry !== false ? 'Enabled' : 'Off'}
           </dd>
         </div>
         {showOnlineVoteSettings && (
@@ -270,6 +282,69 @@ export const MatchRulesForm: React.FC<MatchRulesFormProps> = ({
           size="xs"
           options={MIN_LENGTH_OPTIONS.map((len) => ({ id: String(len), label: `${len}+` }))}
         />
+      </div>
+
+      {/* Stuck-Letter Missed-Lap Reset & Anonymous Telemetry Toggles */}
+      <div className="pt-2 border-t border-line space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="text-sm font-medium text-ink flex items-center gap-1.5">
+              <RefreshCw className="w-4 h-4 text-teal-text shrink-0" />
+              <span>Reset stuck letter after missed lap</span>
+            </span>
+            <span className="text-xs text-ink-muted block mt-0.5">
+              Draw a fresh starting letter if every active player misses the same letter in a row
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.resetLetterAfterMissedLap !== false}
+            onClick={() =>
+              onChange({ resetLetterAfterMissedLap: !(settings.resetLetterAfterMissedLap !== false) })
+            }
+            className={`relative w-11 h-6 rounded-full border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal ${
+              settings.resetLetterAfterMissedLap !== false
+                ? 'bg-teal border-teal-dark'
+                : 'bg-tray border-line'
+            }`}
+          >
+            <span
+              className={`block w-4 h-4 rounded-full bg-onaccent shadow transition-transform duration-200 ${
+                settings.resetLetterAfterMissedLap !== false ? 'translate-x-5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="text-sm font-medium text-ink flex items-center gap-1.5">
+              <Database className="w-4 h-4 text-teal-text shrink-0" />
+              <span>Save anonymous turn stats</span>
+            </span>
+            <span className="text-xs text-ink-muted block mt-0.5">
+              Stores anonymized timings and outcomes (no names, room codes, or typos) for letter analytics
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.collectTelemetry !== false}
+            onClick={() => onChange({ collectTelemetry: !(settings.collectTelemetry !== false) })}
+            className={`relative w-11 h-6 rounded-full border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal ${
+              settings.collectTelemetry !== false
+                ? 'bg-teal border-teal-dark'
+                : 'bg-tray border-line'
+            }`}
+          >
+            <span
+              className={`block w-4 h-4 rounded-full bg-onaccent shadow transition-transform duration-200 ${
+                settings.collectTelemetry !== false ? 'translate-x-5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
       </div>
 
       {/* Online End-Match & Voting Rules */}

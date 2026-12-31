@@ -11,11 +11,11 @@ The demo runs on a personal server and may occasionally be slow or unavailable.
 - Online rooms for up to 16 players, shareable invitations, ready checks, 25-second reconnect grace period, and configurable host settings.
 - Pass & Play for 2 to 16 players on one device.
 - Personalizable player cards with 64 sculpted emojis (4 families), 32 vector crests (4 families), custom monograms, custom hex colors, 6 banner patterns, 5 token frames, and custom titles.
-- Server-side word validation (292k+ words including WordNet and modern terms), WordNet definitions, and bidirectional verb, plural, and comparative/superlative word-family burn detection.
+- Frozen, versioned server-side lexicon (292k+ words including WordNet and modern terms, pure Roman numerals filtered), instant synchronous word validation, WordNet definitions, and exact `(lemma, POS)` verb, plural, and comparative/superlative word-family locking without homograph bridge bugs.
 - Total match time limit mode (presets or any custom duration in minutes) with a fair **Final Round** so every player finishes equal rounds when the clock expires.
-- Fair speed-balanced scoring (diminishing length curve, Blitz/Swift/Steady speed bonuses, anti-stall penalty, hard-start rescues, rare letters, trap endings, and combo streaks) with live score breakdowns and post-match awards/podium.
-- Majority-vote early match ending with clean timer pause/resume, configurable majority thresholds (`>50%`, `⅔`, `Unanimous`), per-player vote limits, and optional host override.
-- Export and import JSON match files to carry forward the word chain and burned words into a new match.
+- Rebalanced fair speed-vs-length scoring (diminishing length curve, smooth Blitz/Swift/Steady speed tiers with zero stall penalty in untimed mode, Tier-1 Hard Start rescue including `Y`, rare letters, Tier-1/Tier-2 trap endings, and combo streaks), optional **stuck-letter missed-lap reset**, live score breakdowns, post-match awards/podium, and a **Post-Match Letter Report**.
+- Majority-vote early match ending with accurate deadline pause/resume, configurable majority thresholds (`>50%`, `⅔`, `Unanimous`), per-player vote limits, and optional host override.
+- Export and import `.json` match files to carry forward the word chain and burned families, plus anonymized `.jsonl` turn-by-turn research/replay logs (with thinking time / TTK) and optional built-in SQLite (`node:sqlite`) match analytics.
 - Browser-generated streak-scaled sound effects, light/dark themes, and a responsive Liquid Glass interface.
 
 **Pass & Play still needs the backend** for dictionary requests. Dictionaries are bundled with the server; an external dictionary service is not required. You can run a built copy on a local machine or LAN without internet, but this is not an offline PWA. Optional Google Fonts fall back to system fonts when unavailable.
@@ -41,7 +41,7 @@ pnpm build
 pnpm start
 ```
 
-Open http://localhost:3001. One Node process serves the built frontend, HTTP API, and Socket.IO. PORT defaults to 3001. No database, API key, or application .env file is required.
+Open http://localhost:3001. One Node process serves the built frontend, HTTP API, and Socket.IO. PORT defaults to 3001. No external database, API key, or application .env file is required — anonymized turn telemetry is stored locally via Node's built-in `node:sqlite` (configurable via `DB_PATH`, or disabled with `TELEMETRY_ENABLED=false`).
 
 ## Playing
 
@@ -55,14 +55,16 @@ See [docs/HOSTING.md](docs/HOSTING.md) for Docker Compose, native Node, HTTPS re
 
 Rooms, scores, and timers live in memory. Use a single server process: restarting it clears active rooms, and multiple independent replicas will not share games. Empty rooms are removed after everyone disconnects. Use exported match files to retain word history before a restart.
 
-## Checks
+## Checks & Research Scripts
 
 ```sh
 pnpm test
+pnpm run report:letters
+pnpm run verify:replay
 pnpm audit --prod
 ```
 
-Tests build all workspaces and cover production HTTP serving, dictionary lookup, malformed Socket.IO requests, word submissions, room lifecycle, and import/settings validation. CI also builds and smoke-tests the Docker image.
+Tests build the frozen lexicon and all workspaces, then cover production HTTP serving, synchronous dictionary lookup, exact `(lemma, POS)` word families, scoring & missed-lap resets, deterministic seeded replays, SQLite telemetry + JSONL exports, malformed Socket.IO requests, room lifecycle, and import/settings validation. CI also builds and smoke-tests the Docker image.
 
 ## Repository layout
 

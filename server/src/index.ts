@@ -5,12 +5,28 @@ import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  RULES_VERSION,
   ClientToServerEvents,
   ServerToClientEvents
 } from '@dict-game/shared';
 import { RoomManager } from './roomManager.js';
-import { verifyWord, getDictionarySize, isWordNetReady } from './dictionary.js';
-import { object, text, settings as validateSettings, profile, partialProfile, importedGame } from './validation.js';
+import {
+  verifyWordSync,
+  getDictionarySize,
+  getLexiconVersion,
+  getLetterSupplySummary,
+  isWordNetReady
+} from './dictionary.js';
+import { TelemetryStore } from './telemetryStore.js';
+import {
+  object,
+  text,
+  settings as validateSettings,
+  profile,
+  partialProfile,
+  importedGame,
+  telemetryEventsPayload
+} from './validation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,7 +36,7 @@ const httpServer = createServer(app);
 
 app.disable('x-powered-by');
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '512kb' }));
 
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   maxHttpBufferSize: 256 * 1024,
@@ -30,15 +46,20 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   }
 });
 
-const roomManager = new RoomManager(io);
+const telemetryStore = new TelemetryStore();
+const roomManager = new RoomManager(io, { telemetryStore });
 
 // REST API
-app.get('/api/health', (req, res) => {
+app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     timestamp: Date.now(),
     dictionarySize: getDictionarySize(),
+    lexiconVersion: getLexiconVersion(),
+    rulesVersion: RULES_VERSION,
     wordnetReady: isWordNetReady(),
+    telemetryEnabled: telemetryStore.isEnabled(),
+    storedMatches: telemetryStore.getStoredMatchCount(),
     activeRooms: roomManager.getRoomCount()
   });
 });
@@ -58,7 +79,7 @@ app.get('/api/rooms/:code', (req, res) => {
   });
 });
 
-app.get('/api/word/:word', async (req, res) => {
+app.get('/api/word/:word', (req, res) => {
   const word = req.params.word;
   const minLenParam = Number(req.query.minLength);
   const minLength = Number.isInteger(minLenParam) && minLenParam >= 1 && minLenParam <= 12 ? minLenParam : 3;
@@ -66,11 +87,52 @@ app.get('/api/word/:word', async (req, res) => {
     res.status(400).json({ error: 'Invalid word' });
     return;
   }
-  try {
-    res.json(await verifyWord(word, minLength));
-  } catch {
-    res.status(503).json({ error: 'Dictionary temporarily unavailable' });
+  res.json(verifyWordSync(word, minLength));
+});
+
+// Download anonymized match event log (.jsonl) for a completed match
+app.get('/api/matches/:matchId/jsonl', (req, res) => {
+  const matchId = req.params.matchId;
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(matchId)) {
+    res.status(400).json({ error: 'Invalid match ID' });
+    return;
   }
+  const jsonl = roomManager.getMatchJsonl(matchId);
+  if (!jsonl) {
+    res.status(404).json({ error: 'Match log not found' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="wordchain-log-${matchId.slice(0, 8)}.jsonl"`);
+  res.send(jsonl);
+});
+
+// Opt-in anonymized Pass & Play match telemetry persistence
+app.post('/api/telemetry/match', (req, res) => {
+  if (!telemetryStore.isEnabled()) {
+    res.status(200).json({ saved: false, reason: 'Telemetry storage disabled' });
+    return;
+  }
+  try {
+    const events = telemetryEventsPayload(req.body);
+    const saved = telemetryStore.saveMatch(events);
+    res.status(saved ? 201 : 500).json({ saved });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid telemetry payload' });
+  }
+});
+
+// Aggregate anonymous real-world turn stats & lexicon letter supply
+app.get('/api/analytics/summary', (req, res) => {
+  const minLenParam = Number(req.query.minLength);
+  const minLength = Number.isInteger(minLenParam) && minLenParam >= 2 && minLenParam <= 12 ? minLenParam : 3;
+  res.json({
+    lexiconVersion: getLexiconVersion(),
+    rulesVersion: RULES_VERSION,
+    minLength,
+    telemetry: telemetryStore.getAggregateSummary(),
+    letterSupply: getLetterSupplySummary(minLength)
+  });
 });
 
 // Production client serving
@@ -97,13 +159,12 @@ io.on('connection', (socket) => {
   socket.on('room:create', (payload, callback) => {
     try {
       const input = object(payload);
-      const { room, reconnectToken } = roomManager.createRoom(socket, {
+      const { room, player, reconnectToken } = roomManager.createRoom(socket, {
         ...profile(input),
         settings: validateSettings(input.settings),
         importedGame: input.importedGame === undefined ? undefined : importedGame(input.importedGame)
       });
-      const host = room.players[0];
-      socket.emit('room:joined', { player: host, roomState: room, reconnectToken });
+      socket.emit('room:joined', { player, roomState: room, reconnectToken });
       respond(callback, { success: true, roomCode: room.code, reconnectToken });
     } catch (err: any) {
       respond(callback, { success: false, error: err?.message || 'Failed to create room' });
@@ -127,15 +188,16 @@ io.on('connection', (socket) => {
             roomState: result.room
           });
           respond(callback, { success: true, isSpectator: true });
-        } else {
-          const player = result.room.players.find((p) => p.id === socket.id)!;
+        } else if (result.player) {
           socket.emit('room:joined', {
-            player,
+            player: result.player,
             isSpectator: false,
             roomState: result.room,
             reconnectToken: result.reconnectToken
           });
           respond(callback, { success: true, isSpectator: false, reconnectToken: result.reconnectToken });
+        } else {
+          respond(callback, { success: false, error: 'Failed to join room' });
         }
       } else {
         respond(callback, { success: false, error: result.error || 'Failed to join room' });
@@ -153,9 +215,12 @@ io.on('connection', (socket) => {
         playerName: text(input.playerName, 'Player name', 40),
         reconnectToken: text(input.reconnectToken, 'Reconnect token', 128)
       });
-      if (result.success && result.room) {
-        const player = result.room.players.find((p) => p.id === socket.id)!;
-        socket.emit('room:joined', { player, roomState: result.room, reconnectToken: result.reconnectToken });
+      if (result.success && result.room && result.player) {
+        socket.emit('room:joined', {
+          player: result.player,
+          roomState: result.room,
+          reconnectToken: result.reconnectToken
+        });
         respond(callback, { success: true, reconnectToken: result.reconnectToken });
       } else {
         respond(callback, { success: false, error: result.error || 'Failed to rejoin room' });
@@ -231,12 +296,18 @@ io.on('connection', (socket) => {
   socket.on('game:submit_word', (payload) => {
     try {
       const word = text(object(payload).word, 'Word', 80);
-      void roomManager
-        .submitWord(socket, word)
-        .catch((err) => socket.emit('room:error', { message: errorMessage(err) }));
+      roomManager.submitWord(socket, word);
     } catch (err) {
       socket.emit('room:error', { message: errorMessage(err) });
     }
+  });
+
+  socket.on('game:typing_start', () => {
+    roomManager.markTypingStart(socket);
+  });
+
+  socket.on('game:pass_turn', () => {
+    roomManager.passTurn(socket);
   });
 
   socket.on('game:react', (payload) => {
@@ -284,6 +355,7 @@ const server = httpServer.listen(PORT, '0.0.0.0', () => {
 const shutdown = (signal: string) => {
   console.log(`\n🛑 Received ${signal}, shutting down gracefully...`);
   roomManager.close();
+  telemetryStore.close();
   io.close();
   server.close(() => {
     console.log('Server stopped');

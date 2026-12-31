@@ -2,7 +2,7 @@
 
 ## Architecture
 
-Run one persistent Node server. It serves client/dist, /api, and /socket.io on the same origin. A static hosting service alone is insufficient, even for Pass & Play. Room state is in memory and disappears on restart; no database or persistent volume is currently used. Export important word history before updating. Multiple replicas are unsupported.
+Run one persistent Node server. It serves client/dist, /api, and /socket.io on the same origin. A static hosting service alone is insufficient, even for Pass & Play. Active rooms and timers live in memory and clear on restart, while completed matches can persist anonymized turn-by-turn analytics in a local SQLite database via Node 22's built-in `node:sqlite` (`DB_PATH`, mounted at `/app/data` in Docker Compose; set `TELEMETRY_ENABLED=false` or `DB_PATH=off` to disable). Multiple replicas are unsupported.
 
 ## Docker Compose (recommended)
 
@@ -74,8 +74,9 @@ For native hosting, reinstall locked dependencies, rebuild, and restart your sup
 
 ## Verification and troubleshooting
 
-- /api/health should return JSON with status ok; this checks the HTTP process, not active rooms or every definition.
-- /api/word/apple should return a valid word result. Definitions may be absent briefly while WordNet initializes; word-list validation remains available.
+- /api/health returns JSON with status ok, lexiconVersion, rulesVersion, telemetryEnabled, and storedMatches.
+- /api/word/apple returns an immediate synchronous verification result from the prebuilt frozen lexicon (`server/data/lexicon.json.gz`).
+- /api/analytics/summary returns aggregate anonymized per-letter turn stats and lexicon letter supply.
 - Create a room in one browser and join it in another to verify WebSockets, ready checks, and turns.
 - If a page loads but a room will not connect, check /socket.io forwarding, WebSocket support, proxy logs, and that every request reaches the same process.
 - If Pass & Play rejects every request, ensure /api reaches the backend; serving client/dist by itself is not sufficient.

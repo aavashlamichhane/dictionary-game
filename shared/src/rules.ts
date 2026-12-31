@@ -3,8 +3,10 @@ import {
   HARD_START_TIER2_LETTERS,
   RARE_LETTERS_HIGH,
   RARE_LETTERS_MID,
+  RULES_VERSION,
   STARTING_LETTERS,
-  TRICKY_BONUS_LETTERS
+  TRAP_TIER1_LETTERS,
+  TRAP_TIER2_LETTERS
 } from './constants.js';
 import type {
   BurnedVerbRecord,
@@ -12,6 +14,11 @@ import type {
   EndVoteMajority,
   ExportedGameData,
   GameSettings,
+  LetterPerformanceStat,
+  MatchLetterReport,
+  MatchLogEvent,
+  MatchLogTurnEvent,
+  MatchTurningPoint,
   Player,
   RoomState,
   ScoreBreakdown,
@@ -23,13 +30,58 @@ import type {
   WordVerificationResult
 } from './types.js';
 
-export function getRandomStartingLetter(): string {
-  const index = Math.floor(Math.random() * STARTING_LETTERS.length);
-  return STARTING_LETTERS[index];
+export interface RuleRuntime {
+  now?: () => number;
+  random?: () => number;
+}
+
+/**
+ * Deterministic mulberry32 PRNG for seeded replays and headless simulation.
+ */
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function generateMatchSeed(random: () => number = Math.random): number {
+  return Math.floor(random() * 0xffffffff) >>> 0;
+}
+
+function getNow(runtime?: RuleRuntime): number {
+  return runtime?.now ? runtime.now() : Date.now();
+}
+
+function getRandom(runtime?: RuleRuntime): number {
+  return runtime?.random ? runtime.random() : Math.random();
+}
+
+export function getRandomStartingLetter(
+  runtime?: RuleRuntime,
+  excludeLetter?: string
+): string {
+  const excluded = excludeLetter?.trim().toLowerCase();
+  const pool = excluded
+    ? STARTING_LETTERS.filter((l) => l !== excluded)
+    : STARTING_LETTERS;
+  const index = Math.floor(getRandom(runtime) * pool.length);
+  return pool[index] || STARTING_LETTERS[0];
 }
 
 export function getActivePlayers(room: RoomState): Player[] {
   return room.players.filter((p) => !p.isEliminated && p.isConnected);
+}
+
+export function getEligibleHumanVoters(room: RoomState): Player[] {
+  return room.players.filter((p) => !p.isEliminated && p.isConnected && !p.isBot);
+}
+
+export function getConnectedHumanPlayers(room: RoomState): Player[] {
+  return room.players.filter((p) => p.isConnected && !p.isBot);
 }
 
 export function getRemainingContenders(room: RoomState): Player[] {
@@ -49,7 +101,15 @@ export function getNextPlayerIndex(room: RoomState, fromIndex: number): number {
   return next;
 }
 
-export function applyImportedGameToRoom(room: RoomState, gameData: ExportedGameData): void {
+export function makeFamilyKey(kind: WordFormKind | undefined, root: string): string {
+  return `${kind || 'family'}:${root.trim().toLowerCase()}`;
+}
+
+export function applyImportedGameToRoom(
+  room: RoomState,
+  gameData: ExportedGameData,
+  runtime?: RuleRuntime
+): void {
   const importedBurnedWords: Record<string, BurnedWordRecord> = {};
   for (const [w, rec] of Object.entries(gameData.burnedWords || {})) {
     importedBurnedWords[w] = { ...rec, isImported: true };
@@ -65,6 +125,25 @@ export function applyImportedGameToRoom(room: RoomState, gameData: ExportedGameD
     importedBurnedForms[r] = { ...rec, isImported: true };
   }
 
+  const importedFamilyKeys: Record<string, BurnedVerbRecord> = {};
+  if (gameData.burnedFamilyKeys) {
+    for (const [k, rec] of Object.entries(gameData.burnedFamilyKeys)) {
+      importedFamilyKeys[k] = { ...rec, familyKey: k, isImported: true };
+    }
+  } else {
+    // Backwards-compatible migration from legacy v1.0 exports
+    for (const [v, rec] of Object.entries(importedBurnedVerbs)) {
+      const k = makeFamilyKey('verb', v);
+      importedFamilyKeys[k] = { ...rec, formKind: 'verb', familyKey: k, isImported: true };
+    }
+    for (const [r, rec] of Object.entries(importedBurnedForms)) {
+      const k = makeFamilyKey(rec.formKind || 'family', r);
+      if (!Object.hasOwn(importedFamilyKeys, k)) {
+        importedFamilyKeys[k] = { ...rec, familyKey: k, isImported: true };
+      }
+    }
+  }
+
   const importedChain: WordEntry[] = (gameData.chain || []).map((c) => ({
     ...c,
     isImported: true
@@ -73,6 +152,7 @@ export function applyImportedGameToRoom(room: RoomState, gameData: ExportedGameD
   room.burnedWords = { ...importedBurnedWords, ...room.burnedWords };
   room.burnedVerbRoots = { ...importedBurnedVerbs, ...room.burnedVerbRoots };
   room.burnedFormRoots = { ...importedBurnedForms, ...(room.burnedFormRoots || {}) };
+  room.burnedFamilyKeys = { ...importedFamilyKeys, ...(room.burnedFamilyKeys || {}) };
   room.chain = [...importedChain, ...room.chain];
 
   const lastWord =
@@ -88,11 +168,11 @@ export function applyImportedGameToRoom(room: RoomState, gameData: ExportedGameD
     totalImportedWords: Object.keys(importedBurnedWords).length,
     lastWord,
     lastLetter,
-    importedAt: gameData.exportedAt || Date.now()
+    importedAt: gameData.exportedAt || getNow(runtime)
   };
 }
 
-export function clearImportedGameFromRoom(room: RoomState): void {
+export function clearImportedGameFromRoom(room: RoomState, runtime?: RuleRuntime): void {
   const cleanBurnedWords: Record<string, BurnedWordRecord> = {};
   for (const [w, rec] of Object.entries(room.burnedWords)) {
     if (!rec.isImported) cleanBurnedWords[w] = rec;
@@ -108,52 +188,104 @@ export function clearImportedGameFromRoom(room: RoomState): void {
     if (!rec.isImported) cleanBurnedForms[r] = rec;
   }
 
+  const cleanFamilyKeys: Record<string, BurnedVerbRecord> = {};
+  for (const [k, rec] of Object.entries(room.burnedFamilyKeys || {})) {
+    if (!rec.isImported) cleanFamilyKeys[k] = rec;
+  }
+
   room.burnedWords = cleanBurnedWords;
   room.burnedVerbRoots = cleanBurnedVerbs;
   room.burnedFormRoots = cleanBurnedForms;
+  room.burnedFamilyKeys = cleanFamilyKeys;
   room.chain = room.chain.filter((c) => !c.isImported);
   room.importedMatchInfo = null;
-  room.currentLetter = getRandomStartingLetter();
+  room.currentLetter = getRandomStartingLetter(runtime);
 }
 
+/**
+ * Rebalanced diminishing base-length curve (v2.0.0):
+ * 2 letters = 10, 3 = 15, 4..6 = +6 each (33 at 6), 7..9 = +4 each (45 at 9),
+ * 10..14 = +2 each (55 max at 14). Keeps long words valuable without crushing Blitz pace.
+ */
 export function calculateBaseLengthScore(wordLength: number): number {
   const capped = Math.min(Math.max(wordLength, 0), 14);
   if (capped <= 3) return capped * 5;
   let score = 15;
   const tier2 = Math.min(capped, 6) - 3;
-  score += tier2 * 7;
+  score += tier2 * 6;
   if (capped > 6) {
     const tier3 = Math.min(capped, 9) - 6;
-    score += tier3 * 5;
+    score += tier3 * 4;
   }
   if (capped > 9) {
     const tier4 = capped - 9;
-    score += tier4 * 3;
+    score += tier4 * 2;
   }
   return score;
 }
 
+/**
+ * Smooth, clock-accurate speed evaluation (v2.0.0):
+ * - Unlimited timer (turnTimeLimit <= 0): rewards fast answers, NEVER applies a stall penalty.
+ * - Timed turns: smooth interpolation across Blitz / Swift / Steady with zero flat-spot
+ *   clamping on 30s/45s clocks; stalling past 80% of the clock incurs -25% excess length trim.
+ */
 export function getSpeedEvaluation(
   responseTimeMs: number,
   turnTimeLimit: number
 ): { tier: SpeedTier; speedBonus: number; stallFactor: number } {
   const elapsedSec = Math.max(0.2, Math.min(300, responseTimeMs / 1000));
-  const windowSec = turnTimeLimit > 0 ? turnTimeLimit : 15;
-  const paceRatio = Math.max(0, Math.min(1, 1 - elapsedSec / windowSec));
-  const blitzCutoff = Math.min(3.5, Math.max(2, windowSec * 0.25));
+
+  if (turnTimeLimit <= 0) {
+    if (elapsedSec <= 3.0) {
+      return { tier: 'blitz', speedBonus: 24, stallFactor: 0 };
+    }
+    if (elapsedSec <= 7.0) {
+      const ratio = (7.0 - elapsedSec) / 4.0;
+      return { tier: 'swift', speedBonus: Math.round(10 + ratio * 12), stallFactor: 0 };
+    }
+    if (elapsedSec <= 12.0) {
+      const ratio = (12.0 - elapsedSec) / 5.0;
+      return { tier: 'steady', speedBonus: Math.round(1 + ratio * 8), stallFactor: 0 };
+    }
+    return { tier: 'slow', speedBonus: 0, stallFactor: 0 };
+  }
+
+  const windowSec = turnTimeLimit;
+  const blitzCutoff = Math.min(3.5, Math.max(2.0, windowSec * 0.22));
+  const swiftCutoff = Math.min(windowSec * 0.55, blitzCutoff + Math.min(8.5, windowSec * 0.35));
+  const steadyCutoff = windowSec * 0.8;
 
   if (elapsedSec <= blitzCutoff) {
-    return { tier: 'blitz', speedBonus: 24, stallFactor: 0 };
+    return { tier: 'blitz', speedBonus: 28, stallFactor: 0 };
   }
-  if (paceRatio >= 0.45) {
-    const bonus = Math.min(22, Math.max(10, Math.round(10 + ((paceRatio - 0.45) / 0.35) * 12)));
+  if (elapsedSec <= swiftCutoff) {
+    const span = Math.max(0.5, swiftCutoff - blitzCutoff);
+    const ratio = Math.max(0, Math.min(1, (swiftCutoff - elapsedSec) / span));
+    const bonus = Math.round(10 + ratio * 15); // 25 right after blitz -> 10 at swiftCutoff
     return { tier: 'swift', speedBonus: bonus, stallFactor: 0 };
   }
-  if (paceRatio >= 0.2) {
-    const bonus = Math.min(9, Math.max(2, Math.round(((paceRatio - 0.2) / 0.25) * 9)));
+  if (elapsedSec <= steadyCutoff) {
+    const span = Math.max(0.5, steadyCutoff - swiftCutoff);
+    const ratio = Math.max(0, Math.min(1, (steadyCutoff - elapsedSec) / span));
+    const bonus = Math.round(1 + ratio * 8); // 9 -> 1
     return { tier: 'steady', speedBonus: bonus, stallFactor: 0 };
   }
   return { tier: 'slow', speedBonus: 0, stallFactor: 0.25 };
+}
+
+export function getTrapEndingBonus(endingLetter: string): number {
+  const end = endingLetter.trim().toLowerCase();
+  if ((TRAP_TIER1_LETTERS as readonly string[]).includes(end)) return 12;
+  if ((TRAP_TIER2_LETTERS as readonly string[]).includes(end)) return 6;
+  return 0;
+}
+
+export function getHardStartBonus(startLetter: string): number {
+  const start = startLetter.trim().toLowerCase();
+  if ((HARD_START_TIER1_LETTERS as readonly string[]).includes(start)) return 15;
+  if ((HARD_START_TIER2_LETTERS as readonly string[]).includes(start)) return 8;
+  return 0;
 }
 
 export function calculateWordScore(params: {
@@ -173,15 +305,10 @@ export function calculateWordScore(params: {
     params.turnTimeLimit
   );
 
-  // Anti-stall fairness: stalling past 80% of the clock trims 25% of excess length points above 3 letters
+  // Anti-stall fairness (timed turns only): stalling past 80% trims 25% of excess length points above 3 letters
   const stallPenalty = stallFactor > 0 ? -Math.round(Math.max(0, baseLength - 15) * stallFactor) : 0;
 
-  let hardStartBonus = 0;
-  if ((HARD_START_TIER1_LETTERS as readonly string[]).includes(start)) {
-    hardStartBonus = 15;
-  } else if ((HARD_START_TIER2_LETTERS as readonly string[]).includes(start)) {
-    hardStartBonus = 8;
-  }
+  const hardStartBonus = getHardStartBonus(start);
 
   // Reward rare letters inside the word (excluding index 0 so hard start isn't double-counted)
   let rawRare = 0;
@@ -192,7 +319,7 @@ export function calculateWordScore(params: {
   }
   const rareLetterBonus = Math.min(15, rawRare);
 
-  const trapEndingBonus = (TRICKY_BONUS_LETTERS as readonly string[]).includes(end) ? 12 : 0;
+  const trapEndingBonus = getTrapEndingBonus(end);
 
   const streakCount = Math.max(1, params.nextStreak);
   const streakBonus = streakCount >= 2 ? Math.min(25, (streakCount - 1) * 5) : 0;
@@ -233,7 +360,8 @@ export function createInitialRoomState(
   code: string,
   host: Player,
   settings: Partial<GameSettings> = {},
-  importedGame?: ExportedGameData
+  importedGame?: ExportedGameData,
+  runtime?: RuleRuntime
 ): RoomState {
   const defaultSettings: GameSettings = {
     turnTimeLimit: 15,
@@ -241,6 +369,8 @@ export function createInitialRoomState(
     gameMode: 'strikes',
     maxStrikes: 3,
     minWordLength: 3,
+    resetLetterAfterMissedLap: true,
+    collectTelemetry: true,
     endVoteMajority: 'simple',
     hostCanForceEnd: false,
     allowPlayerEndVotes: true,
@@ -257,7 +387,7 @@ export function createInitialRoomState(
     spectators: [],
     currentTurnIndex: 0,
     roundStartIndex: 0,
-    currentLetter: getRandomStartingLetter(),
+    currentLetter: getRandomStartingLetter(runtime),
     turnStartTime: 0,
     timeRemaining: defaultSettings.turnTimeLimit,
     matchStartTime: 0,
@@ -267,19 +397,25 @@ export function createInitialRoomState(
     endMatchVote: null,
     endVoteUsageByPlayer: {},
     voteNotice: null,
+    letterResetNotice: null,
+    missedLapPlayerIds: [],
+    typingPlayerId: null,
     chain: [],
     burnedWords: {},
     burnedVerbRoots: {},
     burnedFormRoots: {},
+    burnedFamilyKeys: {},
     recentViolation: null,
     winner: null,
     gameOverReason: undefined,
     turnCount: 0,
+    rulesVersion: RULES_VERSION,
+    matchReport: null,
     importedMatchInfo: null
   };
 
   if (importedGame) {
-    applyImportedGameToRoom(room, importedGame);
+    applyImportedGameToRoom(room, importedGame, runtime);
   }
 
   return room;
@@ -291,7 +427,8 @@ function buildBurnedFormViolation(
   kind: WordFormKind | undefined,
   orig: { turn: number; playerName: string; word?: string; originalWord?: string; isImported?: boolean },
   player: Player,
-  turnNumber: number
+  turnNumber: number,
+  runtime?: RuleRuntime
 ): Violation {
   const isVerb = !kind || kind === 'verb';
   const origWord = orig.originalWord || orig.word || root;
@@ -321,7 +458,7 @@ function buildBurnedFormViolation(
     playerId: player.id,
     playerName: player.name,
     turnNumber,
-    timestamp: Date.now(),
+    timestamp: getNow(runtime),
     originalTurn: orig.turn,
     originalPlayerName: orig.playerName,
     originalWord: origWord,
@@ -335,9 +472,11 @@ export function checkPrelimWordSubmission(
   room: RoomState,
   player: Player,
   rawWord: string,
-  turnNumber: number
+  turnNumber: number,
+  runtime?: RuleRuntime
 ): Violation | null {
   const word = rawWord.trim().toLowerCase();
+  const now = getNow(runtime);
 
   if (word.length < room.settings.minWordLength) {
     return {
@@ -347,7 +486,7 @@ export function checkPrelimWordSubmission(
       playerId: player.id,
       playerName: player.name,
       turnNumber,
-      timestamp: Date.now()
+      timestamp: now
     };
   }
 
@@ -360,14 +499,14 @@ export function checkPrelimWordSubmission(
       playerId: player.id,
       playerName: player.name,
       turnNumber,
-      timestamp: Date.now()
+      timestamp: now
     };
   }
 
   if (Object.hasOwn(room.burnedWords, word)) {
     const orig = room.burnedWords[word];
     if (orig.isFormOfRoot) {
-      return buildBurnedFormViolation(word, orig.isFormOfRoot, orig.formKind, orig, player, turnNumber);
+      return buildBurnedFormViolation(word, orig.isFormOfRoot, orig.formKind, orig, player, turnNumber, runtime);
     }
 
     return {
@@ -379,7 +518,7 @@ export function checkPrelimWordSubmission(
       playerId: player.id,
       playerName: player.name,
       turnNumber,
-      timestamp: Date.now(),
+      timestamp: now,
       originalTurn: orig.turn,
       originalPlayerName: orig.playerName,
       originalWord: orig.word
@@ -399,49 +538,53 @@ export function collectVerificationRoots(verified: WordVerificationResult): Word
     roots.push({
       root: verified.verbRoot.toLowerCase(),
       kind: 'verb',
-      forms: verified.allVerbForms.map((f) => f.toLowerCase())
+      forms: verified.allVerbForms.map((f) => f.toLowerCase()),
+      key: makeFamilyKey('verb', verified.verbRoot)
     });
   }
   if (verified.familyRoot && verified.allFamilyForms?.length) {
     const rootLower = verified.familyRoot.toLowerCase();
-    if (!roots.some((r) => r.root === rootLower && r.kind === (verified.formKind || 'family'))) {
+    const kind = verified.formKind || 'family';
+    if (!roots.some((r) => r.root === rootLower && r.kind === kind)) {
       roots.push({
         root: rootLower,
-        kind: verified.formKind || 'family',
-        forms: verified.allFamilyForms.map((f) => f.toLowerCase())
+        kind,
+        forms: verified.allFamilyForms.map((f) => f.toLowerCase()),
+        key: makeFamilyKey(kind, rootLower)
       });
     }
   }
   return roots;
 }
 
+/**
+ * Exact (lemma, POS) word-family check.
+ * Checks ONLY the candidate word's own (kind, root) family keys against burnedFamilyKeys
+ * (plus legacy burnedVerbRoots for verbs) — NEVER bridges across unrelated homographs.
+ */
 export function checkBurnedWordFamilies(
   room: RoomState,
   player: Player,
   verified: WordVerificationResult,
-  turnNumber: number
+  turnNumber: number,
+  runtime?: RuleRuntime
 ): Violation | null {
   const word = verified.word.toLowerCase();
   const roots = collectVerificationRoots(verified);
+  const burnedFamilyKeys = room.burnedFamilyKeys || {};
 
   for (const family of roots) {
     const root = family.root.toLowerCase();
+    const key = family.key || makeFamilyKey(family.kind, root);
+
+    if (Object.hasOwn(burnedFamilyKeys, key)) {
+      const orig = burnedFamilyKeys[key];
+      return buildBurnedFormViolation(word, root, orig.formKind || family.kind, orig, player, turnNumber, runtime);
+    }
 
     if (family.kind === 'verb' && Object.hasOwn(room.burnedVerbRoots, root)) {
       const origVerb = room.burnedVerbRoots[root];
-      return buildBurnedFormViolation(word, root, 'verb', origVerb, player, turnNumber);
-    }
-
-    if (room.burnedFormRoots && Object.hasOwn(room.burnedFormRoots, root)) {
-      const origForm = room.burnedFormRoots[root];
-      return buildBurnedFormViolation(word, root, origForm.formKind || family.kind, origForm, player, turnNumber);
-    }
-
-    for (const form of family.forms) {
-      if (Object.hasOwn(room.burnedWords, form)) {
-        const orig = room.burnedWords[form];
-        return buildBurnedFormViolation(word, root, orig.formKind || family.kind, orig, player, turnNumber);
-      }
+      return buildBurnedFormViolation(word, root, 'verb', origVerb, player, turnNumber, runtime);
     }
   }
 
@@ -464,7 +607,6 @@ export function getRequiredEndMatchVotes(
   if (majority === 'super') {
     return Math.max(Math.floor(eligibleCount / 2) + 1, Math.ceil((eligibleCount * 2) / 3));
   }
-  // 'simple': strict majority (>50%)
   return Math.floor(eligibleCount / 2) + 1;
 }
 
@@ -495,7 +637,6 @@ export function triggerFinalRoundOnClockExpiry(room: RoomState): {
   const currentPos = order.indexOf(room.currentTurnIndex);
   const sliceStart = currentPos >= 0 ? currentPos : 0;
 
-  // Everyone from the current player through the end of the current round gets their turn
   const remainingIds = order
     .slice(sliceStart)
     .map((idx) => room.players[idx])
@@ -527,8 +668,11 @@ export function applyAcceptedWordToRoom(
   player: Player,
   verified: WordVerificationResult,
   turnNumber: number,
-  responseTimeMs?: number
+  responseTimeMs?: number,
+  runtime?: RuleRuntime,
+  timeToFirstKeystrokeMs?: number
 ): AppliedWordOutcome {
+  const now = getNow(runtime);
   const word = verified.word.toLowerCase().trim();
   const startLetter = room.currentLetter.toLowerCase();
   const endingLetter = word.charAt(word.length - 1).toLowerCase();
@@ -539,7 +683,7 @@ export function applyAcceptedWordToRoom(
     typeof responseTimeMs === 'number' && Number.isFinite(responseTimeMs)
       ? Math.max(200, Math.round(responseTimeMs))
       : room.turnStartTime > 0
-      ? Math.max(200, Date.now() - room.turnStartTime)
+      ? Math.max(200, now - room.turnStartTime)
       : 4000;
 
   const nextStreak = (player.streak || 0) + 1;
@@ -558,7 +702,7 @@ export function applyAcceptedWordToRoom(
     playerAvatar: player.avatar,
     playerColor: player.color,
     turnNumber,
-    timestamp: Date.now(),
+    timestamp: now,
     definition: verified.definition,
     partOfSpeech: verified.partOfSpeech,
     verbRoot: verified.verbRoot,
@@ -567,7 +711,11 @@ export function applyAcceptedWordToRoom(
     formKind: verified.formKind || primaryNonVerb?.kind || (verified.isVerb ? 'verb' : undefined),
     pointsEarned: scoreBreakdown.total,
     scoreBreakdown,
-    responseTimeMs: computedResponseMs
+    responseTimeMs: computedResponseMs,
+    timeToFirstKeystrokeMs:
+      typeof timeToFirstKeystrokeMs === 'number' && Number.isFinite(timeToFirstKeystrokeMs)
+        ? Math.max(0, Math.round(timeToFirstKeystrokeMs))
+        : undefined
   };
 
   room.chain.push(wordEntry);
@@ -579,20 +727,34 @@ export function applyAcceptedWordToRoom(
     word
   };
 
-  if (!room.burnedFormRoots) {
-    room.burnedFormRoots = {};
-  }
+  if (!room.burnedFormRoots) room.burnedFormRoots = {};
+  if (!room.burnedFamilyKeys) room.burnedFamilyKeys = {};
 
   for (const family of roots) {
     const root = family.root.toLowerCase();
-    if (family.kind === 'verb') {
+    const key = family.key || makeFamilyKey(family.kind, root);
+
+    if (!Object.hasOwn(room.burnedFamilyKeys, key)) {
+      room.burnedFamilyKeys[key] = {
+        turn: turnNumber,
+        playerId: player.id,
+        playerName: player.name,
+        originalWord: word,
+        verbRoot: root,
+        formKind: family.kind,
+        familyKey: key
+      };
+    }
+
+    if (family.kind === 'verb' && !Object.hasOwn(room.burnedVerbRoots, root)) {
       room.burnedVerbRoots[root] = {
         turn: turnNumber,
         playerId: player.id,
         playerName: player.name,
         originalWord: word,
         verbRoot: root,
-        formKind: 'verb'
+        formKind: 'verb',
+        familyKey: key
       };
     }
 
@@ -603,7 +765,8 @@ export function applyAcceptedWordToRoom(
         playerName: player.name,
         originalWord: word,
         verbRoot: root,
-        formKind: family.kind
+        formKind: family.kind,
+        familyKey: key
       };
     }
 
@@ -616,7 +779,8 @@ export function applyAcceptedWordToRoom(
           playerName: player.name,
           word,
           isFormOfRoot: root,
-          formKind: family.kind
+          formKind: family.kind,
+          familyKey: key
         };
       }
     }
@@ -635,6 +799,9 @@ export function applyAcceptedWordToRoom(
   }
 
   room.recentViolation = null;
+  room.missedLapPlayerIds = [];
+  room.letterResetNotice = null;
+  room.typingPlayerId = null;
   room.currentLetter = endingLetter;
 
   if (markFinalRoundTurnCompleted(room, player.id)) {
@@ -646,7 +813,7 @@ export function applyAcceptedWordToRoom(
   }
 
   room.currentTurnIndex = getNextPlayerIndex(room, room.currentTurnIndex);
-  room.turnStartTime = Date.now();
+  room.turnStartTime = now;
   room.timeRemaining = room.settings.turnTimeLimit;
 
   return {
@@ -659,15 +826,20 @@ export interface AppliedViolationOutcome {
   accepted: false;
   violation: Violation;
   nextLetter?: string;
+  letterReset?: { fromLetter: string; toLetter: string; missedCount: number };
   isGameOver?: boolean;
 }
 
 export function applyViolationToRoom(
   room: RoomState,
   player: Player,
-  violation: Violation
+  violation: Violation,
+  runtime?: RuleRuntime
 ): AppliedViolationOutcome {
+  const now = getNow(runtime);
   room.recentViolation = violation;
+  room.typingPlayerId = null;
+  room.letterResetNotice = null;
   player.streak = 0;
 
   if (room.settings.gameMode === 'sudden_death') {
@@ -703,14 +875,35 @@ export function applyViolationToRoom(
     };
   }
 
+  // Full-lap missed letter reset: if every remaining active player missed the current letter
+  // consecutively, draw a fresh starting letter so one stuck letter cannot repeatedly wipe the table.
+  let letterReset: { fromLetter: string; toLetter: string; missedCount: number } | undefined;
+  if (room.settings.resetLetterAfterMissedLap !== false) {
+    const missed = new Set(room.missedLapPlayerIds || []);
+    missed.add(player.id);
+    const active = getActivePlayers(room);
+    const allActiveMissed = active.length > 0 && active.every((p) => missed.has(p.id));
+    if (allActiveMissed) {
+      const fromLetter = room.currentLetter.toLowerCase();
+      const toLetter = getRandomStartingLetter(runtime, fromLetter);
+      room.currentLetter = toLetter;
+      room.missedLapPlayerIds = [];
+      room.letterResetNotice = `Everyone missed ${fromLetter.toUpperCase()} — fresh letter drawn: ${toLetter.toUpperCase()}`;
+      letterReset = { fromLetter, toLetter, missedCount: missed.size };
+    } else {
+      room.missedLapPlayerIds = Array.from(missed);
+    }
+  }
+
   room.currentTurnIndex = getNextPlayerIndex(room, room.currentTurnIndex);
-  room.turnStartTime = Date.now();
+  room.turnStartTime = now;
   room.timeRemaining = room.settings.turnTimeLimit;
 
   return {
     accepted: false,
     violation,
-    nextLetter: room.currentLetter
+    nextLetter: room.currentLetter,
+    letterReset
   };
 }
 
@@ -726,6 +919,7 @@ export function applyMatchTimeExpiredToRoom(
   room.isFinalRound = false;
   room.finalRoundRemainingIds = [];
   room.endMatchVote = null;
+  room.typingPlayerId = null;
   room.status = 'game_over';
   const ranked = rankPlayersForStandings(room.players);
   const top = ranked[0] || null;
@@ -750,6 +944,7 @@ export function applyMatchEndedManuallyToRoom(room: RoomState, endedByName?: str
   room.isFinalRound = false;
   room.finalRoundRemainingIds = [];
   room.endMatchVote = null;
+  room.typingPlayerId = null;
   room.status = 'game_over';
   const ranked = rankPlayersForStandings(room.players);
   const top = ranked[0] || null;
@@ -766,7 +961,10 @@ export function applyMatchEndedManuallyToRoom(room: RoomState, endedByName?: str
   };
 }
 
-export function applyTimeoutToRoom(room: RoomState): AppliedViolationOutcome | { accepted: false } {
+export function applyTimeoutToRoom(
+  room: RoomState,
+  runtime?: RuleRuntime
+): AppliedViolationOutcome | { accepted: false } {
   const currentPlayer = room.players[room.currentTurnIndex];
   if (!currentPlayer) {
     return { accepted: false };
@@ -779,13 +977,35 @@ export function applyTimeoutToRoom(room: RoomState): AppliedViolationOutcome | {
     playerId: currentPlayer.id,
     playerName: currentPlayer.name,
     turnNumber: room.turnCount,
-    timestamp: Date.now()
+    timestamp: getNow(runtime)
   };
 
-  return applyViolationToRoom(room, currentPlayer, violation);
+  return applyViolationToRoom(room, currentPlayer, violation, runtime);
 }
 
-export function resetRoomForNewMatch(room: RoomState): void {
+/**
+ * Explicit pass/forfeit turn for untimed games so Casual + Unlimited can never deadlock.
+ */
+export function applyPassTurnToRoom(
+  room: RoomState,
+  player: Player,
+  runtime?: RuleRuntime
+): AppliedViolationOutcome {
+  room.turnCount++;
+  const violation: Violation = {
+    type: 'PASSED_TURN',
+    message: `${player.name} passed on letter '${room.currentLetter.toUpperCase()}'.`,
+    playerId: player.id,
+    playerName: player.name,
+    turnNumber: room.turnCount,
+    timestamp: getNow(runtime)
+  };
+
+  return applyViolationToRoom(room, player, violation, runtime);
+}
+
+export function resetRoomForNewMatch(room: RoomState, runtime?: RuleRuntime): void {
+  const now = getNow(runtime);
   room.status = 'playing';
 
   if (room.importedMatchInfo) {
@@ -801,24 +1021,29 @@ export function resetRoomForNewMatch(room: RoomState): void {
     for (const [r, rec] of Object.entries(room.burnedFormRoots || {})) {
       if (rec.isImported) importedBurnedForms[r] = rec;
     }
+    const importedFamilyKeys: Record<string, BurnedVerbRecord> = {};
+    for (const [k, rec] of Object.entries(room.burnedFamilyKeys || {})) {
+      if (rec.isImported) importedFamilyKeys[k] = rec;
+    }
     room.burnedWords = importedBurnedWords;
     room.burnedVerbRoots = importedBurnedVerbs;
     room.burnedFormRoots = importedBurnedForms;
+    room.burnedFamilyKeys = importedFamilyKeys;
     room.chain = room.chain.filter((c) => c.isImported);
-    room.currentLetter = room.importedMatchInfo.lastLetter || getRandomStartingLetter();
+    room.currentLetter = room.importedMatchInfo.lastLetter || getRandomStartingLetter(runtime);
   } else {
     room.chain = [];
     room.burnedWords = {};
     room.burnedVerbRoots = {};
     room.burnedFormRoots = {};
-    room.currentLetter = getRandomStartingLetter();
+    room.burnedFamilyKeys = {};
+    room.currentLetter = getRandomStartingLetter(runtime);
   }
 
   room.recentViolation = null;
   room.winner = null;
   room.gameOverReason = undefined;
   room.turnCount = 0;
-  const now = Date.now();
   room.turnStartTime = now;
   room.timeRemaining = room.settings.turnTimeLimit;
   room.matchStartTime = now;
@@ -828,6 +1053,11 @@ export function resetRoomForNewMatch(room: RoomState): void {
   room.endMatchVote = null;
   room.endVoteUsageByPlayer = {};
   room.voteNotice = null;
+  room.letterResetNotice = null;
+  room.missedLapPlayerIds = [];
+  room.typingPlayerId = null;
+  room.matchReport = null;
+  room.rulesVersion = RULES_VERSION;
 
   for (const p of room.players) {
     p.strikes = 0;
@@ -844,4 +1074,227 @@ export function resetRoomForNewMatch(room: RoomState): void {
   const openingIndex = Math.max(0, room.players.findIndex((p) => p.isConnected));
   room.currentTurnIndex = openingIndex;
   room.roundStartIndex = openingIndex;
+}
+
+/**
+ * Computes the Post-Match Letter Report from an ordered match event log.
+ * Works identically in Online matches, Pass & Play, and offline scripts.
+ */
+export function buildMatchLetterReport(
+  matchId: string,
+  events: MatchLogEvent[]
+): MatchLetterReport {
+  const byLetter = new Map<
+    string,
+    {
+      turnsFaced: number;
+      acceptedCount: number;
+      missCount: number;
+      timeoutCount: number;
+      rtSum: number;
+      rtCount: number;
+      ttkSum: number;
+      ttkCount: number;
+      lastRemainingLegal?: number;
+      lastRemainingSpeakable?: number;
+    }
+  >();
+
+  let totalTurns = 0;
+  let acceptedTurns = 0;
+  let missTurns = 0;
+  let timeoutTurns = 0;
+  let letterResets = 0;
+  let totalRt = 0;
+  let rtCount = 0;
+  let totalTtk = 0;
+  let ttkCount = 0;
+  let totalTyping = 0;
+  let typingCount = 0;
+
+  const turningPoints: MatchTurningPoint[] = [];
+  let topPlay: MatchLogTurnEvent | null = null;
+
+  for (const ev of events) {
+    if (ev.type === 'letter_reset') {
+      letterResets++;
+      turningPoints.push({
+        turnNumber: ev.turnNumber,
+        kind: 'letter_reset',
+        label: `Letter reset (${ev.fromLetter.toUpperCase()} → ${ev.toLetter.toUpperCase()})`,
+        detail: `All ${ev.missedCount} active players missed ${ev.fromLetter.toUpperCase()}`
+      });
+      continue;
+    }
+
+    if (ev.type !== 'turn') continue;
+    totalTurns++;
+
+    const ch = ev.requiredLetter.toLowerCase();
+    let rec = byLetter.get(ch);
+    if (!rec) {
+      rec = {
+        turnsFaced: 0,
+        acceptedCount: 0,
+        missCount: 0,
+        timeoutCount: 0,
+        rtSum: 0,
+        rtCount: 0,
+        ttkSum: 0,
+        ttkCount: 0
+      };
+      byLetter.set(ch, rec);
+    }
+
+    rec.turnsFaced++;
+    if (typeof ev.remainingLegalStarts === 'number') rec.lastRemainingLegal = ev.remainingLegalStarts;
+    if (typeof ev.remainingSpeakableStarts === 'number') {
+      rec.lastRemainingSpeakable = ev.remainingSpeakableStarts;
+    }
+
+    if (ev.outcome === 'accepted') {
+      acceptedTurns++;
+      rec.acceptedCount++;
+      rec.rtSum += ev.elapsedMs;
+      rec.rtCount++;
+      totalRt += ev.elapsedMs;
+      rtCount++;
+
+      if (typeof ev.timeToFirstKeystrokeMs === 'number') {
+        rec.ttkSum += ev.timeToFirstKeystrokeMs;
+        rec.ttkCount++;
+        totalTtk += ev.timeToFirstKeystrokeMs;
+        ttkCount++;
+      }
+      if (typeof ev.typingDurationMs === 'number') {
+        totalTyping += ev.typingDurationMs;
+        typingCount++;
+      }
+
+      if (!topPlay || (ev.pointsEarned || 0) > (topPlay.pointsEarned || 0)) {
+        topPlay = ev;
+      }
+
+      if ((ev.scoreBreakdown?.hardStartBonus || 0) >= 15 && ev.word) {
+        turningPoints.push({
+          turnNumber: ev.turnNumber,
+          kind: 'rescue',
+          label: `Hard-start rescue on ${ch.toUpperCase()}`,
+          detail: `'${ev.word}' (+${ev.pointsEarned} pts in ${(ev.elapsedMs / 1000).toFixed(1)}s)`
+        });
+      } else if ((ev.scoreBreakdown?.trapEndingBonus || 0) >= 12 && ev.word) {
+        turningPoints.push({
+          turnNumber: ev.turnNumber,
+          kind: 'trap',
+          label: `Trap set (${ev.endingLetter?.toUpperCase()})`,
+          detail: `'${ev.word}' (+${ev.scoreBreakdown?.trapEndingBonus} trap)`
+        });
+      }
+    } else {
+      missTurns++;
+      rec.missCount++;
+      if (ev.outcome === 'timeout') {
+        timeoutTurns++;
+        rec.timeoutCount++;
+        turningPoints.push({
+          turnNumber: ev.turnNumber,
+          kind: 'timeout',
+          label: `Timeout on ${ch.toUpperCase()}`,
+          detail: `Turn #${ev.turnNumber} ran out of time`
+        });
+      } else if (
+        (ev.violationType === 'VERB_FORM_BURNED' ||
+          ev.violationType === 'WORD_FORM_BURNED' ||
+          ev.violationType === 'DUPLICATE_WORD') &&
+        ev.submittedDictionaryWord
+      ) {
+        const lagText =
+          typeof ev.forgettingLagTurns === 'number'
+            ? ` (${ev.forgettingLagTurns} turns after T${ev.originalTurn})`
+            : '';
+        turningPoints.push({
+          turnNumber: ev.turnNumber,
+          kind: 'burned_slip',
+          label: `Burned-family slip on ${ch.toUpperCase()}`,
+          detail: `'${ev.submittedDictionaryWord}' already locked${lagText}`
+        });
+      }
+    }
+  }
+
+  if (topPlay && topPlay.word) {
+    turningPoints.unshift({
+      turnNumber: topPlay.turnNumber,
+      kind: 'top_play',
+      label: `Top play (+${topPlay.pointsEarned} pts)`,
+      detail: `'${topPlay.word}' on ${topPlay.requiredLetter.toUpperCase()} in ${(topPlay.elapsedMs / 1000).toFixed(1)}s`
+    });
+  }
+
+  const allStats: LetterPerformanceStat[] = Array.from(byLetter.entries()).map(([letter, r]) => ({
+    letter,
+    turnsFaced: r.turnsFaced,
+    acceptedCount: r.acceptedCount,
+    missCount: r.missCount,
+    timeoutCount: r.timeoutCount,
+    avgResponseMs: r.rtCount > 0 ? Math.round(r.rtSum / r.rtCount) : null,
+    avgTtkMs: r.ttkCount > 0 ? Math.round(r.ttkSum / r.ttkCount) : null,
+    remainingLegalStarts: r.lastRemainingLegal,
+    remainingSpeakableStarts: r.lastRemainingSpeakable
+  }));
+
+  const hardestLetters = [...allStats]
+    .sort((a, b) => {
+      if (b.missCount !== a.missCount) return b.missCount - a.missCount;
+      const missRateA = a.turnsFaced > 0 ? a.missCount / a.turnsFaced : 0;
+      const missRateB = b.turnsFaced > 0 ? b.missCount / b.turnsFaced : 0;
+      if (missRateB !== missRateA) return missRateB - missRateA;
+      return (b.avgResponseMs || 0) - (a.avgResponseMs || 0);
+    })
+    .slice(0, 6);
+
+  const mostVisitedLetters = [...allStats]
+    .sort((a, b) => b.turnsFaced - a.turnsFaced || (b.avgResponseMs || 0) - (a.avgResponseMs || 0))
+    .slice(0, 6);
+
+  return {
+    matchId,
+    totalTurns,
+    acceptedTurns,
+    missTurns,
+    timeoutTurns,
+    letterResets,
+    avgResponseMs: rtCount > 0 ? Math.round(totalRt / rtCount) : null,
+    avgTtkMs: ttkCount > 0 ? Math.round(totalTtk / ttkCount) : null,
+    avgTypingMs: typingCount > 0 ? Math.round(totalTyping / typingCount) : null,
+    hardestLetters,
+    mostVisitedLetters,
+    turningPoints: turningPoints.slice(0, 8)
+  };
+}
+
+export type AnonymizedEndReason =
+  | 'last_player_standing'
+  | 'final_round_complete'
+  | 'match_time_expired'
+  | 'ended_manually'
+  | 'ended_by_vote'
+  | 'all_others_left'
+  | 'match_ended';
+
+export function anonymizeGameOverReason(reason?: string): AnonymizedEndReason {
+  const text = (reason || '').toLowerCase();
+  if (text.includes('last player standing') || text.includes('all players were eliminated')) {
+    return 'last_player_standing';
+  }
+  if (text.includes('final round complete')) return 'final_round_complete';
+  if (text.includes("time's up")) return 'match_time_expired';
+  if (text.includes('by agreement')) return 'ended_by_vote';
+  if (text.includes('ended by')) return 'ended_manually';
+  if (text.includes('left or were eliminated')) return 'all_others_left';
+  return 'match_ended';
+}
+
+export function serializeMatchLogToJsonl(events: MatchLogEvent[]): string {
+  return events.map((ev) => JSON.stringify(ev)).join('\n') + (events.length > 0 ? '\n' : '');
 }

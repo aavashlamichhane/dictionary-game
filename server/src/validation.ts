@@ -1,5 +1,12 @@
-import type { GameSettings, ExportedGameData, CardPattern, AvatarFrame } from '@dict-game/shared';
-import { CARD_PATTERNS, AVATAR_FRAMES } from '@dict-game/shared';
+import type {
+  GameSettings,
+  ExportedGameData,
+  CardPattern,
+  AvatarFrame,
+  MatchLogEvent
+} from '@dict-game/shared';
+import { CARD_PATTERNS, AVATAR_FRAMES, anonymizeGameOverReason } from '@dict-game/shared';
+import { isKnownDictionaryWord } from './dictionary.js';
 
 export function object(value: unknown): Record<string, any> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
@@ -36,13 +43,16 @@ export function settings(value: unknown): Partial<GameSettings> {
     }
     result.endVoteMajority = input.endVoteMajority;
   }
-  if (input.hostCanForceEnd !== undefined) {
-    if (typeof input.hostCanForceEnd !== 'boolean') throw new Error('Invalid hostCanForceEnd');
-    result.hostCanForceEnd = input.hostCanForceEnd;
-  }
-  if (input.allowPlayerEndVotes !== undefined) {
-    if (typeof input.allowPlayerEndVotes !== 'boolean') throw new Error('Invalid allowPlayerEndVotes');
-    result.allowPlayerEndVotes = input.allowPlayerEndVotes;
+  for (const boolKey of [
+    'hostCanForceEnd',
+    'allowPlayerEndVotes',
+    'resetLetterAfterMissedLap',
+    'collectTelemetry'
+  ] as const) {
+    if (input[boolKey] !== undefined) {
+      if (typeof input[boolKey] !== 'boolean') throw new Error('Invalid ' + boolKey);
+      result[boolKey] = input[boolKey];
+    }
   }
   return result;
 }
@@ -114,12 +124,13 @@ export function importedGame(value: unknown): ExportedGameData {
     throw new Error('Invalid match file');
   }
 
-  for (const name of ['burnedWords', 'burnedVerbRoots', 'burnedFormRoots'] as const) {
-    if (name === 'burnedFormRoots' && data[name] === undefined) continue;
+  for (const name of ['burnedWords', 'burnedVerbRoots', 'burnedFormRoots', 'burnedFamilyKeys'] as const) {
+    if ((name === 'burnedFormRoots' || name === 'burnedFamilyKeys') && data[name] === undefined) continue;
     const entries = Object.entries(object(data[name]));
     if (entries.length > 20000) throw new Error('Match file is too large');
     for (const [key, val] of entries) {
-      if (!/^[a-z]{1,80}$/.test(key)) throw new Error('Invalid match word');
+      const keyPattern = name === 'burnedFamilyKeys' ? /^[a-z]+:[a-z]{1,80}$/ : /^[a-z]{1,80}$/;
+      if (!keyPattern.test(key)) throw new Error('Invalid match word');
       const record = object(val);
       text(record.playerName, 'Player name', 100);
       text(record.playerId, 'Player ID', 100);
@@ -151,4 +162,173 @@ export function importedGame(value: unknown): ExportedGameData {
   if (data.lastWord !== undefined) text(data.lastWord, 'Last word', 80);
   if (!Number.isFinite(data.exportedAt)) throw new Error('Invalid export timestamp');
   return data as unknown as ExportedGameData;
+}
+
+/**
+ * Validates and sanitizes an anonymized Pass & Play MatchLogEvent[] payload before persisting to SQLite.
+ * Ensures no arbitrary non-dictionary text or PII can enter the telemetry store.
+ */
+export function telemetryEventsPayload(value: unknown): MatchLogEvent[] {
+  const input = object(value);
+  if (!Array.isArray(input.events) || input.events.length < 2 || input.events.length > 2000) {
+    throw new Error('Invalid telemetry events array');
+  }
+
+  const sanitized: MatchLogEvent[] = [];
+  let matchId: string | null = null;
+
+  for (const raw of input.events) {
+    const ev = object(raw);
+    const type = ev.type;
+    if (type === 'match_start') {
+      matchId = text(ev.matchId, 'matchId', 64);
+      const validSettings = settings(ev.settings);
+      sanitized.push({
+        type: 'match_start',
+        schemaVersion: '1.0',
+        matchId,
+        startedAt: Number.isFinite(ev.startedAt) ? Math.round(ev.startedAt) : Date.now(),
+        mode: ev.mode === 'pass_and_play' ? 'pass_and_play' : 'online',
+        lexiconVersion: text(ev.lexiconVersion, 'lexiconVersion', 40),
+        rulesVersion: text(ev.rulesVersion, 'rulesVersion', 20),
+        seed: Number.isInteger(ev.seed) ? ev.seed >>> 0 : 0,
+        settings: {
+          turnTimeLimit: validSettings.turnTimeLimit ?? 15,
+          matchTimeLimit: validSettings.matchTimeLimit ?? 0,
+          gameMode: validSettings.gameMode ?? 'strikes',
+          maxStrikes: validSettings.maxStrikes ?? 3,
+          minWordLength: validSettings.minWordLength ?? 3,
+          resetLetterAfterMissedLap: validSettings.resetLetterAfterMissedLap ?? true,
+          collectTelemetry: true,
+          endVoteMajority: validSettings.endVoteMajority ?? 'simple',
+          hostCanForceEnd: validSettings.hostCanForceEnd ?? false,
+          allowPlayerEndVotes: validSettings.allowPlayerEndVotes ?? true,
+          playerEndVoteLimit: validSettings.playerEndVoteLimit ?? 1
+        },
+        playerCount: Number.isInteger(ev.playerCount) && ev.playerCount >= 1 && ev.playerCount <= 16 ? ev.playerCount : 2,
+        seats: Array.isArray(ev.seats)
+          ? ev.seats.slice(0, 16).map((s: any, idx: number) => ({
+              seatIndex: Number.isInteger(s?.seatIndex) ? s.seatIndex : idx,
+              isBot: Boolean(s?.isBot)
+            }))
+          : [],
+        importedWordCount: Number.isInteger(ev.importedWordCount) && ev.importedWordCount >= 0 ? ev.importedWordCount : 0,
+        initialLetter: /^[a-z]$/i.test(String(ev.initialLetter || '')) ? String(ev.initialLetter).toLowerCase() : 'a'
+      });
+    } else if (type === 'turn') {
+      if (!matchId) throw new Error('match_start must precede turn events');
+      const outcome = ev.outcome;
+      if (!['accepted', 'violation', 'timeout', 'pass'].includes(outcome)) throw new Error('Invalid turn outcome');
+      const requiredLetter = String(ev.requiredLetter || '').toLowerCase();
+      if (!/^[a-z]$/.test(requiredLetter)) throw new Error('Invalid requiredLetter');
+
+      const word =
+        outcome === 'accepted' && typeof ev.word === 'string' && isKnownDictionaryWord(ev.word)
+          ? ev.word.toLowerCase().trim()
+          : undefined;
+      const submittedDictionaryWord =
+        outcome === 'violation' &&
+        typeof ev.submittedDictionaryWord === 'string' &&
+        isKnownDictionaryWord(ev.submittedDictionaryWord)
+          ? ev.submittedDictionaryWord.toLowerCase().trim()
+          : null;
+
+      sanitized.push({
+        type: 'turn',
+        matchId,
+        turnNumber: Number.isInteger(ev.turnNumber) ? ev.turnNumber : 0,
+        timestamp: Number.isFinite(ev.timestamp) ? Math.round(ev.timestamp) : Date.now(),
+        seatIndex: Number.isInteger(ev.seatIndex) ? ev.seatIndex : 0,
+        isBot: Boolean(ev.isBot),
+        requiredLetter,
+        outcome,
+        elapsedMs: Number.isFinite(ev.elapsedMs) ? Math.max(0, Math.round(ev.elapsedMs)) : 0,
+        timeToFirstKeystrokeMs:
+          typeof ev.timeToFirstKeystrokeMs === 'number' && Number.isFinite(ev.timeToFirstKeystrokeMs)
+            ? Math.max(0, Math.round(ev.timeToFirstKeystrokeMs))
+            : null,
+        typingDurationMs:
+          typeof ev.typingDurationMs === 'number' && Number.isFinite(ev.typingDurationMs)
+            ? Math.max(0, Math.round(ev.typingDurationMs))
+            : null,
+        scoreBefore: Number.isFinite(ev.scoreBefore) ? Math.round(ev.scoreBefore) : 0,
+        scoreGapToLeader: Number.isFinite(ev.scoreGapToLeader) ? Math.round(ev.scoreGapToLeader) : 0,
+        streakBefore: Number.isInteger(ev.streakBefore) ? ev.streakBefore : 0,
+        strikesBefore: Number.isInteger(ev.strikesBefore) ? ev.strikesBefore : 0,
+        isFinalRound: Boolean(ev.isFinalRound),
+        burnedWordsBefore: Number.isInteger(ev.burnedWordsBefore) ? ev.burnedWordsBefore : 0,
+        burnedFamiliesBefore: Number.isInteger(ev.burnedFamiliesBefore) ? ev.burnedFamiliesBefore : 0,
+        remainingLegalStarts:
+          Number.isInteger(ev.remainingLegalStarts) ? ev.remainingLegalStarts : undefined,
+        remainingSpeakableStarts:
+          Number.isInteger(ev.remainingSpeakableStarts) ? ev.remainingSpeakableStarts : undefined,
+        word,
+        wordLength: word ? word.length : undefined,
+        endingLetter: word ? word.charAt(word.length - 1) : undefined,
+        pointsEarned: Number.isFinite(ev.pointsEarned) ? Math.round(ev.pointsEarned) : undefined,
+        scoreBreakdown: ev.scoreBreakdown && typeof ev.scoreBreakdown === 'object' ? ev.scoreBreakdown : undefined,
+        familyIds: Array.isArray(ev.familyIds) ? ev.familyIds.filter((n: any) => Number.isInteger(n)).slice(0, 16) : undefined,
+        isVerb: typeof ev.isVerb === 'boolean' ? ev.isVerb : undefined,
+        tagsenseCount: Number.isInteger(ev.tagsenseCount) ? ev.tagsenseCount : undefined,
+        wordnetTopic: Number.isInteger(ev.wordnetTopic) ? ev.wordnetTopic : undefined,
+        violationType: typeof ev.violationType === 'string' ? (ev.violationType as any) : undefined,
+        submittedDictionaryWord,
+        originalTurn: Number.isInteger(ev.originalTurn) ? ev.originalTurn : null,
+        forgettingLagTurns: Number.isInteger(ev.forgettingLagTurns) ? ev.forgettingLagTurns : null
+      });
+    } else if (type === 'letter_reset') {
+      if (!matchId) throw new Error('match_start must precede letter_reset');
+      const fromLetter = String(ev.fromLetter || '').toLowerCase();
+      const toLetter = String(ev.toLetter || '').toLowerCase();
+      if (!/^[a-z]$/.test(fromLetter) || !/^[a-z]$/.test(toLetter)) throw new Error('Invalid letter_reset');
+      sanitized.push({
+        type: 'letter_reset',
+        matchId,
+        turnNumber: Number.isInteger(ev.turnNumber) ? ev.turnNumber : 0,
+        timestamp: Number.isFinite(ev.timestamp) ? Math.round(ev.timestamp) : Date.now(),
+        fromLetter,
+        toLetter,
+        missedCount: Number.isInteger(ev.missedCount) ? ev.missedCount : 0
+      });
+    } else if (type === 'match_end') {
+      if (!matchId) throw new Error('match_start must precede match_end');
+      const allowedReasons = new Set([
+        'last_player_standing',
+        'final_round_complete',
+        'match_time_expired',
+        'ended_manually',
+        'ended_by_vote',
+        'all_others_left',
+        'match_ended'
+      ]);
+      const safeReason =
+        typeof ev.reason === 'string' && allowedReasons.has(ev.reason)
+          ? ev.reason
+          : anonymizeGameOverReason(typeof ev.reason === 'string' ? ev.reason : undefined);
+      sanitized.push({
+        type: 'match_end',
+        matchId,
+        endedAt: Number.isFinite(ev.endedAt) ? Math.round(ev.endedAt) : Date.now(),
+        reason: safeReason,
+        winnerSeatIndex: Number.isInteger(ev.winnerSeatIndex) ? ev.winnerSeatIndex : null,
+        totalTurns: Number.isInteger(ev.totalTurns) ? ev.totalTurns : 0,
+        totalAcceptedWords: Number.isInteger(ev.totalAcceptedWords) ? ev.totalAcceptedWords : 0,
+        standings: Array.isArray(ev.standings)
+          ? ev.standings.slice(0, 16).map((s: any, idx: number) => ({
+              seatIndex: Number.isInteger(s?.seatIndex) ? s.seatIndex : idx,
+              isBot: Boolean(s?.isBot),
+              score: Number.isFinite(s?.score) ? Math.round(s.score) : 0,
+              wordsPlayed: Number.isInteger(s?.wordsPlayed) ? s.wordsPlayed : 0,
+              strikes: Number.isInteger(s?.strikes) ? s.strikes : 0,
+              isEliminated: Boolean(s?.isEliminated),
+              bestStreak: Number.isInteger(s?.bestStreak) ? s.bestStreak : 0,
+              avgResponseMs: Number.isFinite(s?.avgResponseMs) ? Math.round(s.avgResponseMs) : null
+            }))
+          : []
+      });
+    }
+  }
+
+  if (!matchId) throw new Error('Missing match_start event');
+  return sanitized;
 }

@@ -27,6 +27,8 @@ export interface WordFamilyRoot {
   root: string;
   kind: WordFormKind;
   forms: string[];
+  familyId?: number;
+  key?: string;
 }
 
 export interface WordVerificationResult {
@@ -41,6 +43,11 @@ export interface WordVerificationResult {
   formKind?: WordFormKind;
   allFamilyForms: string[];
   roots?: WordFamilyRoot[];
+  familyIds?: number[];
+  tagsenseCount?: number;
+  wordnetTopic?: number;
+  botSpeakable?: boolean;
+  lexiconVersion?: string;
 }
 
 export interface GameSettings {
@@ -48,7 +55,9 @@ export interface GameSettings {
   matchTimeLimit: number; // total match limit in seconds: 0 for unlimited, or 60..7200
   gameMode: GameMode;
   maxStrikes: number; // 1 to 10 (default 3)
-  minWordLength: number; // 2 to 10 (default 3)
+  minWordLength: number; // 2 to 12 (default 3)
+  resetLetterAfterMissedLap: boolean; // if true, replace starting letter after every active player misses consecutively
+  collectTelemetry?: boolean; // opt-in anonymized turn telemetry storage
   endVoteMajority: EndVoteMajority; // 'simple' (>50%), 'super' (2/3), 'unanimous' (100%)
   hostCanForceEnd: boolean; // if true, host can end match immediately without vote
   allowPlayerEndVotes: boolean; // if true, non-host players can propose end-match votes
@@ -56,7 +65,7 @@ export interface GameSettings {
 }
 
 export interface Player {
-  id: string;
+  id: string; // Stable seat ID (decoupled from transient Socket.IO socket.id)
   name: string;
   avatar: string; // Emoji, 'icon:<id>', or 'monogram:<AB>'
   color: string; // Hex color
@@ -64,6 +73,7 @@ export interface Player {
   cardPattern?: CardPattern;
   avatarFrame?: AvatarFrame;
   isHost: boolean;
+  isBot?: boolean;
   isReady: boolean;
   isConnected: boolean;
   strikes: number;
@@ -95,6 +105,7 @@ export interface WordEntry {
   pointsEarned?: number;
   scoreBreakdown?: ScoreBreakdown;
   responseTimeMs?: number;
+  timeToFirstKeystrokeMs?: number;
 }
 
 export type ViolationType =
@@ -104,6 +115,7 @@ export type ViolationType =
   | 'WORD_FORM_BURNED'
   | 'INVALID_DICTIONARY_WORD'
   | 'TIMEOUT'
+  | 'PASSED_TURN'
   | 'TOO_SHORT';
 
 export interface Violation {
@@ -132,6 +144,7 @@ export interface BurnedWordRecord {
   word: string; // The actual word that was played
   isFormOfRoot?: string; // If burned via root word family
   formKind?: WordFormKind;
+  familyKey?: string; // Canonical `${kind}:${root}`
   isImported?: boolean; // Carried over from imported previous match
 }
 
@@ -142,6 +155,7 @@ export interface BurnedVerbRecord {
   originalWord: string;
   verbRoot: string;
   formKind?: WordFormKind;
+  familyKey?: string;
   isImported?: boolean;
 }
 
@@ -157,6 +171,8 @@ export interface ExportedGameData {
   exportedAt: number;
   roomCode?: string;
   gameMode?: GameMode;
+  lexiconVersion?: string;
+  rulesVersion?: string;
   totalWords: number;
   lastWord?: string;
   lastLetter?: string;
@@ -164,6 +180,144 @@ export interface ExportedGameData {
   burnedWords: Record<string, BurnedWordRecord>;
   burnedVerbRoots: Record<string, BurnedVerbRecord>;
   burnedFormRoots?: Record<string, BurnedVerbRecord>;
+  burnedFamilyKeys?: Record<string, BurnedVerbRecord>;
+}
+
+// Unified anonymized Match Event Log (.jsonl) types
+export type MatchTurnOutcome = 'accepted' | 'violation' | 'timeout' | 'pass';
+
+export interface MatchLogStartEvent {
+  type: 'match_start';
+  schemaVersion: '1.0';
+  matchId: string;
+  startedAt: number;
+  mode: 'online' | 'pass_and_play' | 'headless';
+  lexiconVersion: string;
+  rulesVersion: string;
+  seed: number;
+  settings: GameSettings;
+  playerCount: number;
+  seats: Array<{ seatIndex: number; isBot: boolean }>;
+  importedWordCount: number;
+  initialLetter: string;
+}
+
+export interface MatchLogTurnEvent {
+  type: 'turn';
+  matchId: string;
+  turnNumber: number;
+  timestamp: number;
+  seatIndex: number;
+  isBot: boolean;
+  requiredLetter: string;
+  outcome: MatchTurnOutcome;
+  elapsedMs: number;
+  timeToFirstKeystrokeMs: number | null;
+  typingDurationMs: number | null;
+  scoreBefore: number;
+  scoreGapToLeader: number;
+  streakBefore: number;
+  strikesBefore: number;
+  isFinalRound: boolean;
+  burnedWordsBefore: number;
+  burnedFamiliesBefore: number;
+  remainingLegalStarts?: number;
+  remainingSpeakableStarts?: number;
+  // Populated on accepted word:
+  word?: string;
+  wordLength?: number;
+  endingLetter?: string;
+  pointsEarned?: number;
+  scoreBreakdown?: ScoreBreakdown;
+  familyIds?: number[];
+  isVerb?: boolean;
+  tagsenseCount?: number;
+  wordnetTopic?: number;
+  // Populated on violation/timeout/pass:
+  violationType?: ViolationType;
+  // Only retained when submitted word is a real dictionary word (preserves forgetting-lag signal without PII/typos)
+  submittedDictionaryWord?: string | null;
+  originalTurn?: number | null;
+  forgettingLagTurns?: number | null;
+}
+
+export interface MatchLogLetterResetEvent {
+  type: 'letter_reset';
+  matchId: string;
+  turnNumber: number;
+  timestamp: number;
+  fromLetter: string;
+  toLetter: string;
+  missedCount: number;
+}
+
+export interface MatchLogConnectionEvent {
+  type: 'disconnect' | 'reconnect' | 'eliminated_disconnect';
+  matchId: string;
+  turnNumber: number;
+  timestamp: number;
+  seatIndex: number;
+}
+
+export interface MatchLogEndEvent {
+  type: 'match_end';
+  matchId: string;
+  endedAt: number;
+  reason: string;
+  winnerSeatIndex: number | null;
+  totalTurns: number;
+  totalAcceptedWords: number;
+  standings: Array<{
+    seatIndex: number;
+    isBot: boolean;
+    score: number;
+    wordsPlayed: number;
+    strikes: number;
+    isEliminated: boolean;
+    bestStreak: number;
+    avgResponseMs: number | null;
+  }>;
+}
+
+export type MatchLogEvent =
+  | MatchLogStartEvent
+  | MatchLogTurnEvent
+  | MatchLogLetterResetEvent
+  | MatchLogConnectionEvent
+  | MatchLogEndEvent;
+
+export interface LetterPerformanceStat {
+  letter: string;
+  turnsFaced: number;
+  acceptedCount: number;
+  missCount: number;
+  timeoutCount: number;
+  avgResponseMs: number | null;
+  avgTtkMs: number | null;
+  remainingLegalStarts?: number;
+  remainingSpeakableStarts?: number;
+}
+
+export interface MatchTurningPoint {
+  turnNumber: number;
+  kind: 'trap' | 'rescue' | 'burned_slip' | 'timeout' | 'letter_reset' | 'top_play';
+  label: string;
+  detail: string;
+}
+
+export interface MatchLetterReport {
+  matchId: string;
+  totalTurns: number;
+  acceptedTurns: number;
+  missTurns: number;
+  timeoutTurns: number;
+  letterResets: number;
+  avgResponseMs: number | null;
+  avgTtkMs: number | null;
+  avgTypingMs: number | null;
+  hardestLetters: LetterPerformanceStat[];
+  mostVisitedLetters: LetterPerformanceStat[];
+  turningPoints: MatchTurningPoint[];
 }
 
 export type VoteChoice = 'yes' | 'no';
@@ -218,14 +372,23 @@ export interface RoomState {
   endMatchVote: EndMatchVote | null;
   endVoteUsageByPlayer: Record<string, number>;
   voteNotice?: string | null;
+  letterResetNotice?: string | null;
+  missedLapPlayerIds?: string[];
+  typingPlayerId?: string | null;
   chain: WordEntry[];
   burnedWords: Record<string, BurnedWordRecord>;
   burnedVerbRoots: Record<string, BurnedVerbRecord>;
   burnedFormRoots?: Record<string, BurnedVerbRecord>;
+  burnedFamilyKeys?: Record<string, BurnedVerbRecord>;
   recentViolation: Violation | null;
   winner: Player | null;
   gameOverReason?: string;
   turnCount: number;
+  matchId?: string;
+  matchSeed?: number;
+  rulesVersion?: string;
+  lexiconVersion?: string;
+  matchReport?: MatchLetterReport | null;
   importedMatchInfo?: ImportedMatchInfo | null;
 }
 
@@ -276,6 +439,7 @@ export interface ServerToClientEvents {
   'room:kicked': (data: { reason: string }) => void;
   'game:word_accepted': (data: { wordEntry: WordEntry; nextLetter: string; nextPlayer: Player }) => void;
   'game:violation': (violation: Violation) => void;
+  'game:typing': (data: { playerId: string; playerName: string; turnNumber: number }) => void;
   'game:reaction': (reaction: GameReaction) => void;
   'game:over': (data: { winner: Player | null; reason: string; roomState: RoomState }) => void;
   'game:tick': (data: {
@@ -317,6 +481,8 @@ export interface ClientToServerEvents {
   'room:import_game': (payload: { gameData: ExportedGameData }, callback: (response: { success: boolean; error?: string }) => void) => void;
   'room:clear_imported_game': () => void;
   'game:submit_word': (payload: SubmitWordPayload) => void;
+  'game:typing_start': () => void;
+  'game:pass_turn': () => void;
   'game:react': (payload: { emoji: string }) => void;
   'game:end_match': () => void;
   'game:vote_end_match': (payload: { vote: VoteChoice }) => void;

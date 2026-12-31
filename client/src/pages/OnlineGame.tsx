@@ -43,6 +43,8 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
     toggleReady,
     startGame,
     submitWord,
+    emitTypingStart,
+    passTurn,
     sendReaction,
     kickPlayer,
     transferHost,
@@ -156,6 +158,8 @@ export const OnlineGame: React.FC<OnlineGameProps> = ({
               currentPlayer={currentPlayer}
               isSpectator={isSpectator}
               onSubmitWord={submitWord}
+              onTypingStart={emitTypingStart}
+              onPassTurn={passTurn}
               canEndMatch={canSeeEndButton && !room.endMatchVote}
               endMatchDisabledLabel={endMatchDisabledLabel}
               onRequestEndMatch={() => setConfirmState({ type: 'end_match' })}
